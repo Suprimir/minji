@@ -22,10 +22,14 @@ and Kindle support stay in Hanni.
 ## Steps
 
 1. **Comics.** CBZ is done: page order, cover, `ComicInfo.xml`, and PNG, JPEG,
-   WebP and GIF, with the `zip`, `image` and `quick-xml` crates. A damaged page
-   gives an error without hiding the others. WebP takes about twice as long as
-   with Qt, so its decoder is the first to improve. CBR depends on finding a RAR
-   reader whose license fits.
+   WebP and GIF, with the `zip`, `image`, `webp-turbo` and `quick-xml` crates. A
+   damaged page gives an error without hiding the others. CBR depends on finding
+   a RAR reader whose license fits.
+
+   WebP uses `webp-turbo` because the decoder of `image` takes more than twice
+   as long. It is new and has `unsafe` code, so its version is fixed. If it is
+   abandoned, `wpd` is almost as fast but is not on crates.io yet, and `image`
+   can always decode WebP again.
 2. **PDF.** Try [hayro](https://crates.io/crates/hayro) against Poppler with the
    same files: fidelity, speed, memory, and access to text and its position. The
    result decides whether to use it or something else, such as PDFium.

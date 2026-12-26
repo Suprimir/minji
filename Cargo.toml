@@ -2,7 +2,7 @@
 name = "minji"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.94"
 description = "An experimental engine that opens and draws PDF, EPUB and comic files."
 license = "MPL-2.0"
 repository = "https://github.com/Suprimir/minji"
@@ -12,6 +12,13 @@ publish = false
 unsafe_code = "forbid"
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 quick-xml = "0.43"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+# New and with unsafe code: review the changes before moving to another version.
+[dependencies.webp-turbo]
+version = "=0.1.0"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["webp"] }

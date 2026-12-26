@@ -125,8 +125,11 @@ fn limits_the_size_of_a_page() {
 
     // A GIF header that claims 65535x65535 pixels.
     let gif = b"GIF89a\xff\xff\xff\xff\x00\x00\x00,\x00\x00\x00\x00\xff\xff\xff\xff\x00\x02\x00;";
-    let mut comic = open(archive(&[("1.gif", gif)])).unwrap();
+    // A lossless WebP header that claims 16384x16384 pixels.
+    let webp = b"RIFF\x12\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x2f\xff\xff\xff\x0f\x00";
+    let mut comic = open(archive(&[("1.gif", gif), ("2.webp", webp)])).unwrap();
     assert!(matches!(comic.page(0), Err(Error::TooLarge)));
+    assert!(matches!(comic.page(1), Err(Error::TooLarge)));
 }
 
 /// Changes and cuts files in many ways; any result is fine except a panic.
