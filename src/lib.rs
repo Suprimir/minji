@@ -4,7 +4,22 @@
 
 //! An engine that opens and draws PDF, EPUB and comic files.
 //!
-//! Experimental: today it only recognizes the type of a file.
+//! Experimental: today it recognizes the type of a file and draws CBZ comics.
+//!
+//! ```no_run
+//! let mut comic = minji::Comic::open("comic.cbz")?;
+//! let cover = comic.page(0)?;
+//! println!("{} pages, cover {}x{}", comic.page_count(), cover.width(), cover.height());
+//! # Ok::<(), minji::Error>(())
+//! ```
+
+mod comic;
+mod error;
+mod image;
+
+pub use comic::{Comic, ComicInfo};
+pub use error::Error;
+pub use image::Image;
 
 /// How far into a file the PDF header may start.
 const PDF_HEADER_SEARCH: usize = 1024;

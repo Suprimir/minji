@@ -21,15 +21,19 @@ and Kindle support stay in Hanni.
 
 ## Steps
 
-1. **Comics.** CBZ first: page order, cover, and PNG, JPEG, WebP and GIF. CBR
-   depends on finding a RAR reader whose license fits.
+1. **Comics.** CBZ is done: page order, cover, `ComicInfo.xml`, and PNG, JPEG,
+   WebP and GIF, with the `zip`, `image` and `quick-xml` crates. A damaged page
+   gives an error without hiding the others. WebP takes about twice as long as
+   with Qt, so its decoder is the first to improve. CBR depends on finding a RAR
+   reader whose license fits.
 2. **PDF.** Try [hayro](https://crates.io/crates/hayro) against Poppler with the
    same files: fidelity, speed, memory, and access to text and its position. The
    result decides whether to use it or something else, such as PDFium.
 3. **EPUB.** The CSS that books really use, not a whole browser. This is the
    largest step and comes last.
 
-The program will also save a page as an image, to test and compare results.
+The program also saves a page as an image, to test and compare results, and
+`cargo run --release --example speed -- comic.cbz` measures the speed.
 
 ## Hanni
 
