@@ -23,8 +23,7 @@ and Kindle support stay in Hanni.
 
 1. **Comics.** CBZ is done: page order, cover, `ComicInfo.xml`, and PNG, JPEG,
    WebP and GIF, with the `zip`, `image` and `quick-xml` crates and our own WebP. A
-   damaged page gives an error without hiding the others. CBR depends on finding
-   a RAR reader whose license fits.
+   damaged page gives an error without hiding the others. CBR is step 4.
 
    WebP has our own decoder, in `src/webp`, written from RFC 6386 and RFC 9649
    without copying another one. It gives the same pixels as libwebp and takes a
@@ -33,14 +32,70 @@ and Kindle support stay in Hanni.
    instructions come from `fearless_simd`, which keeps it inside. In that code
    write the steps as `#[inline(always)]` functions, not as large closures, or
    they lose those instructions.
-2. **PDF.** Try [hayro](https://crates.io/crates/hayro) against Poppler with the
-   same files: fidelity, speed, memory, and access to text and its position. The
-   result decides whether to use it or something else, such as PDFium.
+2. **PDF.** Next. See [below](#pdf).
 3. **EPUB.** The CSS that books really use, not a whole browser. This is the
-   largest step and comes last.
+   largest step.
+4. **CBR.** Last. It depends on finding a RAR reader whose license fits.
 
 The program also saves a page as an image, to test and compare results, and
 `cargo run --release --example speed -- comic.cbz` measures the speed.
+
+## PDF
+
+The candidate is [hayro](https://crates.io/crates/hayro) 0.10: Rust, Apache-2.0
+OR MIT, almost no `unsafe` of its own, and it reports each glyph with its
+position and Unicode text. It does not search, select or group words; that part
+is ours. Its own documentation warns that some files still take too much time or
+memory.
+
+Each phase is one pull request and ends with results to review.
+
+1. **Trial.** Outside of the library, draw the same files with hayro and Poppler
+   at the same size, one thread each. Files: ours and public domain, with text,
+   scans (JPEG, JPEG 2000, JBIG2, CCITT), fonts that are not embedded, Chinese,
+   Japanese, Arabic, rotated pages, transparency, forms, and damaged files.
+   Continue with hayro if:
+   - no page loses content or becomes unreadable;
+   - the median page takes no longer than with Poppler, and the slowest ones are
+     explained;
+   - normal files stay below the memory of Poppler plus 50%;
+   - the text of each page has the same words as with Poppler.
+
+   If not, the same trial with PDFium. It is mature, but it is C++, so it adds a
+   binary for each system. Minji is experimental, so this choice is not final:
+   keep the library behind our own types, to be able to try another one or our
+   own code later.
+   **Result: continue with hayro.** Measured with 22 files, up to 60 pages of
+   each, 1000 pixels wide. Its median time was between 1.05 and 0.12 times that
+   of Poppler, and its memory at most 11% more. The pages looked the same except
+   for three things. Chinese, Japanese and Korean without an embedded font came
+   out almost empty: hayro has no font for them, and draws them well when given
+   one of the system. Other fonts that are not embedded, such as Georgia, get a
+   less similar replacement. CMYK photos have slightly different colors.
+   The letters were the same, but grouping them in words is ours. Of
+   6000 damaged files, 10 went over 1.5 GB or 20 seconds or panicked, against 2
+   with Poppler, so the separate process stays necessary.
+2. **Drawing.** Find a system font for Chinese, Japanese and Korean when it is not
+   embedded. Open from memory, page count, size, title and author; draw a page
+   at any scale, or only a part of it, which zooming needs. Also move what comics
+   and PDF share behind one type, if it is the same in both.
+3. **Text.** Words with their position, in reading order; search; and the
+   rectangles of a selection.
+4. **Navigation.** Contents and links inside the document. Never run actions or
+   open addresses.
+5. **Resistance.** Changed and cut files, password-protected ones, and limits of
+   pages, pixels and memory.
+6. **Hanni.** Replace its Poppler helper, in Hanni and with its own review.
+
+Known risks:
+
+- **Time and memory.** A library cannot stop itself safely. Hanni must keep
+  drawing PDF in a separate process with a time and memory limit, as it does now.
+- **Saved highlights.** Hanni stores them as positions in the text that Poppler
+  gives. Different words or order would move them, so phase 3 compares both, and
+  phase 6 needs a way to convert them before replacing anything.
+- **Fonts that are not embedded.** The result depends on the replacement; the
+  trial decides if those inside hayro are enough.
 
 ## Hanni
 
