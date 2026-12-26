@@ -16,6 +16,7 @@
 mod comic;
 mod error;
 mod image;
+mod webp;
 
 pub use comic::{Comic, ComicInfo};
 pub use error::Error;

@@ -12,13 +12,10 @@ publish = false
 unsafe_code = "forbid"
 
 [dependencies]
+fearless_simd = "1.4.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 quick-xml = "0.43"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-
-# New and with unsafe code: review the changes before moving to another version.
-[dependencies.webp-turbo]
-version = "=0.1.0"
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["webp"] }

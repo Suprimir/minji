@@ -90,6 +90,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fearless_simd"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
+
+[[package]]
 name = "flate2"
 version = "1.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -214,9 +220,9 @@ dependencies = [
 name = "minji"
 version = "0.0.0"
 dependencies = [
+ "fearless_simd",
  "image",
  "quick-xml",
- "webp-turbo",
  "zip",
 ]
 
@@ -413,12 +419,6 @@ checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
 dependencies = [
  "unicode-ident",
 ]
-
-[[package]]
-name = "webp-turbo"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dae73c5a3c56fed0eaa4b95c8f7054baee47468fbeab56efac5ef0b504ca78b7"
 
 [[package]]
 name = "weezl"

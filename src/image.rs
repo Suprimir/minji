@@ -7,14 +7,11 @@ use std::io::{Cursor, Write};
 use image::{
     DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, codecs::png::PngEncoder,
 };
-use webp_turbo::{AlphaOutput, DecodeError, DecodeLimits};
 
-use crate::Error;
+use crate::{Error, webp};
 
 /// The most pixels a page may have; as RGBA this is 160 MB.
 const MAX_PIXELS: u64 = 40_000_000;
-/// The most memory decoding a WebP may take; the other decoders use the same.
-const MAX_WEBP_MEMORY: u64 = 512 << 20;
 
 /// A drawn page: rows from top to bottom, four bytes (RGBA) per pixel.
 #[derive(Clone, PartialEq, Eq)]
@@ -30,7 +27,12 @@ impl Image {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
         if reader.format() == Some(ImageFormat::WebP) {
-            return Self::decode_webp(bytes);
+            let (width, height, rgba) = webp::decode(bytes, MAX_PIXELS)?;
+            return Ok(Self {
+                width,
+                height,
+                rgba,
+            });
         }
         let decoder = reader.into_decoder()?;
         let (width, height) = decoder.dimensions();
@@ -42,17 +44,6 @@ impl Image {
             width,
             height,
             rgba,
-        })
-    }
-
-    /// Takes less than half the time of the decoder in the `image` crate.
-    fn decode_webp(bytes: &[u8]) -> Result<Self, Error> {
-        let limits = DecodeLimits::new(MAX_PIXELS).with_max_memory(MAX_WEBP_MEMORY);
-        let image = webp_turbo::read(bytes, limits)?;
-        Ok(Self {
-            width: image.width(),
-            height: image.height(),
-            rgba: image.to_rgba8(AlphaOutput::Straight)?,
         })
     }
 
@@ -86,15 +77,6 @@ impl From<ImageError> for Error {
         match error {
             ImageError::Limits(_) => Self::TooLarge,
             ImageError::IoError(error) => error.into(),
-            error => Self::Damaged(error.to_string()),
-        }
-    }
-}
-
-impl From<DecodeError> for Error {
-    fn from(error: DecodeError) -> Self {
-        match error {
-            DecodeError::TooLarge { .. } | DecodeError::TooMuchMemory { .. } => Self::TooLarge,
             error => Self::Damaged(error.to_string()),
         }
     }
