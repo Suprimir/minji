@@ -1,0 +1,12 @@
+[package]
+name = "minji"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.92"
+description = "An experimental engine that opens and draws PDF, EPUB and comic files."
+license = "MPL-2.0"
+repository = "https://github.com/Suprimir/minji"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,76 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! An engine that opens and draws PDF, EPUB and comic files.
+//!
+//! Experimental: today it only recognizes the type of a file.
+
+/// How far into a file the PDF header may start.
+const PDF_HEADER_SEARCH: usize = 1024;
+
+/// The container a file uses, judged by its content rather than its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Format {
+    Pdf,
+    Epub,
+    /// A ZIP archive without the EPUB marker, such as a CBZ comic.
+    Zip,
+    /// A RAR archive, such as a CBR comic.
+    Rar,
+}
+
+impl Format {
+    /// Recognizes a file from its first bytes; 1 KiB or more is enough.
+    ///
+    /// An EPUB that does not store its `mimetype` entry first, as the
+    /// specification requires, is reported as [`Format::Zip`].
+    pub fn detect(head: &[u8]) -> Option<Self> {
+        if head.starts_with(b"PK\x03\x04") {
+            let epub = head
+                .get(30..)
+                .is_some_and(|name| name.starts_with(b"mimetypeapplication/epub+zip"));
+            return Some(if epub { Self::Epub } else { Self::Zip });
+        }
+        if head.starts_with(b"Rar!\x1a\x07") {
+            return Some(Self::Rar);
+        }
+        head[..head.len().min(PDF_HEADER_SEARCH)]
+            .windows(5)
+            .any(|bytes| bytes == b"%PDF-")
+            .then_some(Self::Pdf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zip(first_entry: &[u8]) -> Vec<u8> {
+        let mut file = b"PK\x03\x04".to_vec();
+        file.resize(30, 0);
+        file.extend(first_entry);
+        file
+    }
+
+    #[test]
+    fn recognizes_each_container() {
+        assert_eq!(Format::detect(b"%PDF-1.7\n"), Some(Format::Pdf));
+        assert_eq!(Format::detect(b"junk\n%PDF-1.4"), Some(Format::Pdf));
+        assert_eq!(Format::detect(b"Rar!\x1a\x07\x01\x00"), Some(Format::Rar));
+        assert_eq!(Format::detect(&zip(b"001.png")), Some(Format::Zip));
+        assert_eq!(
+            Format::detect(&zip(b"mimetypeapplication/epub+zip")),
+            Some(Format::Epub)
+        );
+    }
+
+    #[test]
+    fn rejects_other_and_truncated_files() {
+        for bytes in [&b""[..], b"PK", b"%PDF", b"Rar!", b"plain text"] {
+            assert_eq!(Format::detect(bytes), None);
+        }
+        assert_eq!(Format::detect(b"PK\x03\x04"), Some(Format::Zip));
+    }
+}
