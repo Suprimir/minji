@@ -2,7 +2,7 @@
 name = "minji"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.96"
 description = "An experimental engine that opens and draws PDF, EPUB and comic files."
 license = "MPL-2.0"
 repository = "https://github.com/Suprimir/minji"
@@ -12,11 +12,31 @@ publish = false
 unsafe_code = "forbid"
 
 [dependencies]
+# Blitz is a beta: every new version has to be tested again with the books.
+anyrender = "=0.16.0"
+anyrender_vello_cpu = { version = "=0.20.0", default-features = false }
+blitz-dom = { version = "=0.3.0-beta.8", default-features = false, features = [
+    "complex-scripts",
+    "floats",
+    "svg",
+    "system-fonts",
+    "text-transform-icu",
+    "woff",
+    "writing-mode",
+] }
+blitz-html = { version = "=0.3.0-beta.8", default-features = false }
+blitz-paint = { version = "=0.3.0-beta.8", default-features = false }
+blitz-traits = { version = "=0.3.0-beta.8", default-features = false }
+data-url = "0.3"
 fearless_simd = "1.4.0"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 fontdb = "0.24"
+# Only for this feature: Linux needs fontconfig to run, but not to build.
+fontique = { version = "=0.14.0", default-features = false, features = ["fontconfig-dlopen"] }
 hayro = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+kurbo = "0.13"
+peniko = "0.6"
 quick-xml = { version = "0.43", features = ["escape-html"] }
 sha1 = { version = "0.11", default-features = false }
 unicode-normalization = "0.1"

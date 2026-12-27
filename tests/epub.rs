@@ -6,7 +6,7 @@
 
 use std::io::{Cursor, Write};
 
-use minji::{Epub, EpubPlace, EpubTarget, Error};
+use minji::{Epub, EpubLayout, EpubPlace, EpubStyle, EpubTarget, Error, Image, ReaderStyle};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 type Book = Epub<Cursor<Vec<u8>>>;
@@ -233,4 +233,153 @@ fn rejects_what_it_cannot_read() {
     assert!(matches!(missing, Err(Error::NoPages)));
     assert!(matches!(open(&[("a.txt", b"x")]), Err(Error::Damaged(_))));
     assert!(Epub::new(Cursor::new(b"PK\x03\x04".to_vec())).is_err());
+}
+
+/// A book with one chapter and other files, and a layout of 200 by 100 without margin.
+fn with_chapter(chapter: &str, files: &[(&str, &[u8])]) -> (Book, EpubLayout) {
+    let package = b"<package version='3.0'><metadata/><manifest>
+        <item id='a' href='text/a.xhtml'/></manifest><spine><itemref idref='a'/></spine></package>";
+    let mut all = vec![
+        CONTAINER,
+        ("OPS/book.opf", package.as_slice()),
+        ("OPS/text/a.xhtml", chapter.as_bytes()),
+    ];
+    all.extend(files);
+    let layout = EpubLayout {
+        width: 200.0,
+        height: 100.0,
+        margin: 0.0,
+        scale: 1.0,
+        style: EpubStyle::Book { font_size: 16.0 },
+    };
+    (open(&all).unwrap(), layout)
+}
+
+fn pixel(image: &Image, x: u32, y: u32) -> [u8; 3] {
+    let at = (y * image.width() + x) as usize * 4;
+    image.rgba()[at..at + 3].try_into().unwrap()
+}
+
+const WHITE: [u8; 3] = [255; 3];
+const RED: [u8; 3] = [255, 0, 0];
+const BLUE: [u8; 3] = [0, 0, 255];
+
+#[test]
+fn draws_a_chapter_with_the_files_of_the_book() {
+    let chapter = "<html xmlns='http://www.w3.org/1999/xhtml'><head>
+        <link rel='stylesheet' href='../css/one%201.css'/>
+        <link rel='alternate stylesheet' href='../css/night.css'/></head><body>
+        <div class='a'/><img src='../img/red.png'/><div class='b'/></body></html>";
+    let (mut book, mut layout) = with_chapter(
+        chapter,
+        &[
+            (
+                "OPS/css/one 1.css",
+                b"@import 'two.css'; .a{height:20px;background:blue}",
+            ),
+            (
+                "OPS/css/two.css",
+                b"img{display:block;width:40px;height:30px} .b{height:300px}",
+            ),
+            ("OPS/css/night.css", b"body{background:black}"),
+            ("OPS/img/red.png", &png(255)),
+        ],
+    );
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    assert_eq!(chapter.height(), 18.0 + 20.0 + 30.0 + 300.0 + 18.0);
+    let image = chapter.draw(0.0).unwrap();
+    assert_eq!((image.width(), image.height()), (200, 100));
+    assert_eq!(pixel(&image, 5, 5), WHITE);
+    assert_eq!(pixel(&image, 5, 25), BLUE);
+    assert_eq!(pixel(&image, 20, 50), RED);
+    assert_eq!(pixel(&image, 60, 50), WHITE);
+
+    // Further down, and in a screen of high density.
+    assert_eq!(pixel(&chapter.draw(20.0).unwrap(), 5, 10), BLUE);
+    layout.scale = 2.0;
+    chapter.set_layout(&layout).unwrap();
+    let image = chapter.draw(20.0).unwrap();
+    assert_eq!((image.width(), image.height()), (400, 200));
+    assert_eq!(pixel(&image, 10, 20), BLUE);
+    assert_eq!(pixel(&image, 40, 60), RED);
+}
+
+#[test]
+fn only_reads_files_of_the_book() {
+    let outside = std::env::temp_dir().join(format!("minji-{}.png", std::process::id()));
+    std::fs::write(&outside, png(255)).unwrap();
+    let path = outside.to_str().unwrap().replace('\\', "/");
+    let chapter = format!(
+        "<html><body><style>img{{display:block;width:200px;height:30px}}</style>
+        <img src='file:///{}'/><img src='../../../../../../..{path}'/></body></html>",
+        path.trim_start_matches('/'),
+    );
+    let (mut book, layout) = with_chapter(&chapter, &[]);
+    let image = book.chapter(0, &layout).unwrap().draw(0.0).unwrap();
+    std::fs::remove_file(&outside).unwrap();
+    assert!(image.rgba().iter().all(|&value| value == 255));
+}
+
+#[test]
+fn uses_the_style_of_the_reader() {
+    let chapter = "<html><body style='background:red'><p>Some words</p></body></html>";
+    let (mut book, mut layout) = with_chapter(chapter, &[]);
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    assert_eq!(pixel(&chapter.draw(0.0).unwrap(), 199, 99), RED);
+    let small = chapter.height();
+
+    layout.style = EpubStyle::Reader(ReaderStyle {
+        font_size: 40.0,
+        paper: [10, 20, 30],
+        ..ReaderStyle::default()
+    });
+    chapter.set_layout(&layout).unwrap();
+    assert_eq!(pixel(&chapter.draw(0.0).unwrap(), 199, 99), [10, 20, 30]);
+    assert!(chapter.height() > small);
+
+    for (width, margin, scale) in [
+        (0.0, 0.0, 1.0),
+        (f32::NAN, 0.0, 1.0),
+        (200.0, 100.0, 1.0),
+        (200.0, -1.0, 1.0),
+        (200.0, 0.0, 1e9),
+    ] {
+        let wrong = EpubLayout {
+            width,
+            margin,
+            scale,
+            ..layout.clone()
+        };
+        assert!(matches!(
+            chapter.set_layout(&wrong),
+            Err(Error::InvalidLayout)
+        ));
+    }
+    assert!(matches!(book.chapter(1, &layout), Err(Error::PageNotFound)));
+}
+
+#[test]
+fn draws_large_initials() {
+    let chapter = "<html><head><style>p{margin:0}
+        p.first::first-letter{float:left;width:50px;height:60px;background:blue}</style></head>
+        <body><p class='first'>Once</p><p>Other</p></body></html>";
+    let (mut book, layout) = with_chapter(chapter, &[]);
+    let image = book.chapter(0, &layout).unwrap().draw(0.0).unwrap();
+    assert_eq!(pixel(&image, 48, 75), BLUE);
+    assert_eq!(pixel(&image, 48, 80), WHITE);
+}
+
+#[test]
+fn accepts_damaged_chapters() {
+    for chapter in [
+        "",
+        "Only text",
+        "<html><head></html>",
+        "<p>Not <b>closed &nbsp; &nothing; <img src=x>",
+        "<html><body><img src='data:image/png;base64,AAAA'/><style>@import 'a.xhtml'; p{",
+        "<html><body><iframe src='a.xhtml'/><object data='a.xhtml'/></body></html>",
+    ] {
+        let (mut book, layout) = with_chapter(chapter, &[]);
+        book.chapter(0, &layout).unwrap().draw(0.0).unwrap();
+    }
 }

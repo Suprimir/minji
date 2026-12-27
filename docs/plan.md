@@ -156,7 +156,7 @@ that Hanni uses today.
   included, and 390 MB.
 - Blitz does not cut in pages. Cutting between lines, outside of it, gave as many
   pages as Chromium in 11 of 15 chapters and one less in the others.
-- It lacks `::first-letter`, used for large initials, `hyphens`, page breaks,
+- It lacks `::first-letter`, used for large initials (Minji adds it), `hyphens`, page breaks,
   MathML and correct ruby.
 - Of 19 hostile files, 14 were drawn and 5 ended by time, memory or a stack
   overflow, which cannot be caught. The separate process stays necessary.
@@ -176,9 +176,17 @@ Each phase is one pull request and ends with results to review.
    - In 37 books the chapters and contents are the same as in a separate reading
      with the parsers of Python. Each opens in 16 ms or less.
    - Of 6000 damaged books, none panicked, went over 1 GB or took 10 seconds.
-2. **Drawing a chapter.** Blitz inside, with only the files of the book: never the
-   network nor other files. Large initials. Size of letter, font, margins and
-   colors that the reader chooses.
+2. **Drawing a chapter.** Done, in `src/epub/chapter.rs`: Blitz inside, with only the
+   files of the book, never the network nor other files. Large initials. Size of
+   letter, with or without serifs, margins and colors that the reader chooses.
+   - Of the 19 chapters of the trial, 14 have the height of Chromium within 0.6% and
+     one within 5%. A short one has its text in the same rows. Arabic is 12% shorter,
+     vertical Japanese is wrong, and the book with a fixed design comes out blank.
+   - Opening a chapter takes 141 ms (median), painting it 27 ms and changing its
+     size 2 ms, with 59 MB. A chapter of 89,000 pixels takes 0.8 seconds.
+   - The 3171 chapters of 33 public books are drawn without errors, except the 13 of
+     the book with a fixed design, which are blank.
+   - The program grows from 13 to 38 MB.
 3. **Pages.** Cutting between lines, forced breaks, no lonely lines, pictures that
    fit, and also continuous reading.
 4. **Text.** Search, selection, highlights and links. Positions count the letters of

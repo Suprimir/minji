@@ -14,14 +14,14 @@ use std::{
     process::ExitCode,
 };
 
-use minji::{Comic, Epub, Format, Image, Pdf, Target};
+use minji::{Comic, Epub, EpubLayout, EpubStyle, Format, Image, Pdf, Target};
 
 /// Pixels for each point of a PDF page: 144 for each inch.
 const PDF_SCALE: f32 = 2.0;
 
 const USAGE: &str = "Usage:
   minji FILE                  show what the file is
-  minji FILE PAGE OUTPUT.png  save a page as a new image
+  minji FILE PAGE OUTPUT.png  save a page, or the start of an EPUB chapter
   minji FILE --cover OUTPUT.png  save the cover of an EPUB as a new image
   minji FILE --text PAGE      show the text of a PDF page
   minji FILE --find WORDS     search in a PDF
@@ -232,7 +232,15 @@ fn save_page(path: &Path, page: usize, output: &Path) -> Result<(), Box<dyn Erro
     let image = match detect(path)? {
         Format::Zip => Comic::open(path)?.page(page - 1)?,
         Format::Pdf => Pdf::open(path)?.page(page - 1, PDF_SCALE)?,
-        _ => return Err("only PDF documents and CBZ comics can be drawn for now".into()),
+        Format::Epub => {
+            // The start of the chapter, with the design of the book.
+            let layout = EpubLayout {
+                style: EpubStyle::Book { font_size: 16.0 },
+                ..EpubLayout::default()
+            };
+            Epub::open(path)?.chapter(page - 1, &layout)?.draw(0.0)?
+        }
+        _ => return Err("this type of file cannot be drawn for now".into()),
     };
     save(&image, output)?;
     println!("Page {page}: {}x{}", image.width(), image.height());

@@ -176,6 +176,31 @@ impl Element {
     }
 }
 
+/// Whether a file follows the rules of XML from start to end.
+pub(crate) fn is_well_formed(text: &str) -> bool {
+    let mut reader = Reader::from_str(text);
+    let mut depth = 0_usize;
+    let mut is_empty = true;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag)) => {
+                depth += 1;
+                is_empty = false;
+                if tag.attributes().any(|attribute| attribute.is_err()) {
+                    return false;
+                }
+            }
+            Ok(Event::Empty(tag)) if tag.attributes().any(|attribute| attribute.is_err()) => {
+                return false;
+            }
+            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
+            Ok(Event::Eof) => return depth == 0 && !is_empty,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
 /// The document itself is always open.
 fn last(open: &mut [Element]) -> &mut Element {
     open.last_mut().expect("the document is open")
@@ -189,7 +214,7 @@ fn close(open: &mut Vec<Element>) {
 
 /// UTF-8 and UTF-16 as XML says. Old books that declare another encoding, or a
 /// false one, are read as Latin-1.
-fn decode(bytes: &[u8]) -> String {
+pub(crate) fn decode(bytes: &[u8]) -> String {
     let utf16 = |bytes: &[u8], join: fn([u8; 2]) -> u16| {
         let units: Vec<_> = bytes.as_chunks().0.iter().map(|&pair| join(pair)).collect();
         String::from_utf16_lossy(&units)

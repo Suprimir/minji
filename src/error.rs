@@ -20,6 +20,8 @@ pub enum Error {
     NoPages,
     /// The book has fewer pages than the one asked for.
     PageNotFound,
+    /// The size or the letter asked for makes no sense.
+    InvalidLayout,
 }
 
 impl fmt::Display for Error {
@@ -31,6 +33,7 @@ impl fmt::Display for Error {
             Self::TooLarge => f.write_str("the content is too large"),
             Self::NoPages => f.write_str("the book has no pages that can be drawn"),
             Self::PageNotFound => f.write_str("the book has no such page"),
+            Self::InvalidLayout => f.write_str("the layout is not valid"),
         }
     }
 }

@@ -33,7 +33,10 @@ mod webp;
 mod xml;
 
 pub use comic::{Comic, ComicInfo};
-pub use epub::{Epub, EpubHeading, EpubInfo, EpubPlace, EpubTarget};
+pub use epub::{
+    Epub, EpubChapter, EpubHeading, EpubInfo, EpubLayout, EpubPlace, EpubStyle, EpubTarget,
+    ReaderStyle,
+};
 pub use error::Error;
 pub use image::Image;
 pub use pdf::{Area, Heading, Link, PageText, Pdf, PdfInfo, Place, Rect, Target, Word};

@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+mod chapter;
+mod initials;
 mod package;
 mod path;
 mod protection;
@@ -12,6 +14,8 @@ use std::{
     io::{BufReader, Read, Seek},
     path::Path,
 };
+
+pub use chapter::{EpubChapter, EpubLayout, EpubStyle, ReaderStyle};
 
 use self::{package::Package, protection::Method};
 use crate::{Error, Image, archive::Archive, web_address, xml::Element};
@@ -270,6 +274,16 @@ impl<R: Read + Seek> Epub<R> {
             self.chapters.iter().position(same)?
         };
         Some(EpubTarget::Place(EpubPlace { chapter, part }))
+    }
+
+    /// Reads a chapter and places its text and pictures.
+    ///
+    /// What the chapter asks for from outside of the book is ignored.
+    pub fn chapter(&mut self, chapter: usize, layout: &EpubLayout) -> Result<EpubChapter, Error> {
+        let path = &self.chapters.get(chapter).ok_or(Error::PageNotFound)?.path;
+        let path = path.clone();
+        let bytes = self.read(&path, MAX_FILE)?;
+        EpubChapter::new(&path, &bytes, layout, |file| self.read(file, MAX_FILE))
     }
 
     /// The picture of the cover, or nothing if the book does not say which it is.
