@@ -13,6 +13,7 @@ unsafe_code = "forbid"
 
 [dependencies]
 fearless_simd = "1.4.0"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 fontdb = "0.24"
 hayro = "0.10"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
@@ -22,3 +23,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["webp"] }
+
+# Without this, the tests that go through many instructions take a minute.
+[profile.dev.package."*"]
+opt-level = 1

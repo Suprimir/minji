@@ -525,6 +525,7 @@ name = "minji"
 version = "0.0.0"
 dependencies = [
  "fearless_simd",
+ "flate2",
  "fontdb",
  "hayro",
  "image",

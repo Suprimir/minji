@@ -25,10 +25,12 @@ use hayro::{
 };
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use super::decode_text;
+use super::{check::exceeded, decode_text};
 
 /// The most letters read from a page. The rest are ignored.
 const MAX_LETTERS: usize = 500_000;
+/// The most drawing instructions gone through to read the text of a page.
+const MAX_CALLS: usize = 5_000_000;
 /// Fonts measure their letters in this many parts of their size.
 const UNITS: f64 = 1000.0;
 
@@ -310,6 +312,7 @@ pub(super) fn read(document: &hayro_syntax::Pdf, page: &Page<'_>) -> PageText {
         marks: Vec::new(),
         pieces: Vec::new(),
         seen: HashSet::new(),
+        calls: 0,
     };
     interpret_page(page, &mut context, &mut collector);
     build(&collector.pieces)
@@ -355,9 +358,17 @@ struct Collector {
     pieces: Vec<Piece>,
     /// Some documents draw the same letter twice to make it bold.
     seen: HashSet<(String, i32, i64, i64)>,
+    calls: usize,
 }
 
 impl Collector {
+    fn call(&mut self) {
+        self.calls += 1;
+        if self.calls > MAX_CALLS {
+            exceeded();
+        }
+    }
+
     fn add(&mut self, text: String, transform: Affine, advance: f64, size: f64, vertical: bool) {
         let [across_x, across_y, up_x, up_y, ..] = transform.as_coeffs();
         let start = transform * Point::ZERO;
@@ -408,6 +419,7 @@ impl Device<'_> for Collector {
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, '_>, props: DrawProps<'_>, _: &DrawMode) {
         let vertical = matches!(run.writing_mode(), WritingMode::Vertical);
         let glyphs = run.glyphs();
+        self.call();
         let advance = |glyph: &Glyph<'_>| {
             let advance = match glyph {
                 Glyph::Outline(glyph) => glyph.advance_width(),
@@ -472,8 +484,14 @@ impl Device<'_> for Collector {
         self.pieces.push(whole);
     }
 
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {}
-    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'_>, _: &DrawMode) {
+        self.call();
+    }
+
+    fn push_clip_path(&mut self, _: &ClipPath) {
+        self.call();
+    }
+
     fn push_transparency_group(
         &mut self,
         _: f32,

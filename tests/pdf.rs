@@ -4,6 +4,8 @@
 
 //! Every document here is made by the test itself.
 
+use std::io::Write;
+
 use minji::{Area, Error, Image, PageText, Pdf, Target};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -16,12 +18,22 @@ const SQUARES: &str = "1 0 0 rg 0 0 50 50 re f 0 0 1 rg 50 150 50 50 re f";
 /// A document with these objects after its catalog, which is object 1. The list
 /// of pages has to be object 2.
 fn document(objects: &[String], trailer: &str) -> Vec<u8> {
+    let objects: Vec<_> = objects
+        .iter()
+        .map(|object| object.clone().into_bytes())
+        .collect();
+    document_of_bytes(&objects, trailer)
+}
+
+fn document_of_bytes(objects: &[Vec<u8>], trailer: &str) -> Vec<u8> {
     let mut file = b"%PDF-1.7\n".to_vec();
     let mut places = Vec::new();
-    let catalog = "<< /Type /Catalog /Pages 2 0 R >>".to_owned();
+    let catalog = b"<< /Type /Catalog /Pages 2 0 R >>".to_vec();
     for (index, object) in [&catalog].into_iter().chain(objects).enumerate() {
         places.push(file.len());
-        file.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).bytes());
+        file.extend(format!("{} 0 obj\n", index + 1).bytes());
+        file.extend(object);
+        file.extend(b"\nendobj\n");
     }
     let table = file.len();
     let size = places.len() + 1;
@@ -596,4 +608,163 @@ fn reads_the_contents() {
     assert!(pdf.contents().unwrap().is_empty());
     assert!(pdf.links(0).unwrap().is_empty());
     assert!(matches!(pdf.links(1), Err(Error::PageNotFound)));
+}
+
+/// The squares and a title, encrypted with the password "secret". The numbers
+/// come from the algorithms of ISO 32000-1, 7.6.
+fn protected() -> Vec<u8> {
+    let content = "755d1e823d4da502b62de59ef2c380d4ca943f73f387f35fe4cb24e6939f8fe5f33e09258c8da9d34863ba08750b7e82eddd";
+    let content = (0..content.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&content[at..at + 2], 16).unwrap());
+    let mut page = b"<< /Length 50 >>\nstream\n".to_vec();
+    page.extend(content);
+    page.extend(b"\nendstream");
+    let objects = [
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 100 200] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+        page,
+        b"<< /Filter /Standard /V 2 /R 3 /Length 128 /P -4 \
+          /O <0db5855fc5326569e765906caf64e4429a4c20d6e996fdef963e9b5080f9e083> \
+          /U <371c1e2fc673ee0ea5f5dc8a4d3bf25200000000000000000000000000000000> >>"
+            .to_vec(),
+        b"<< /Title <e29ba2913b286c9b3b7dd2ef> >>".to_vec(),
+    ];
+    let id = "<30313233343536373839616263646566>";
+    document_of_bytes(
+        &objects,
+        &format!("/Encrypt 5 0 R /Info 6 0 R /ID [{id} {id}]"),
+    )
+}
+
+#[test]
+fn opens_a_protected_document_only_with_its_password() {
+    let open = |password| Pdf::with_password(protected(), password);
+    assert!(matches!(Pdf::new(protected()), Err(Error::Encrypted)));
+    assert!(matches!(open("Secret"), Err(Error::Encrypted)));
+    let pdf = open("secret").unwrap();
+    assert_eq!(pdf.info().title.as_deref(), Some("Secret title"));
+    let image = pdf.page(0, 1.0).unwrap();
+    assert_eq!(pixel(&image, 0, 199), RED);
+    assert_eq!(pixel(&image, 99, 0), BLUE);
+}
+
+fn compress(content: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(content).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// One page of 100 by 200 points with these resources and objects from the
+/// number 5 on.
+fn page_with(content: &str, resources: &str, others: &[String]) -> Pdf {
+    let mut objects = vec![
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 100 200] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << {resources} >> >>"),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+    ];
+    objects.extend_from_slice(others);
+    Pdf::new(document(&objects, "")).unwrap()
+}
+
+fn stream(dict: &str, content: &str) -> String {
+    format!(
+        "<< {dict} /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    )
+}
+
+#[test]
+fn stops_before_drawing_something_huge() {
+    for content in [
+        // A broken number that enlarges all that follows.
+        "1e0 0 0 1 0 0 cm 99999999 0 0 99999999 0 0 cm 99999 0 0 99999 0 0 cm 0 0 m 1 1 2 3 4 0 c S",
+        "0 0 m 90000000000000 9000000000000 -8000000000000 7000000000000 30 30 c f",
+        "[0.2 0.2] 0 d 0 0 m 1000000000 1000000000 l S",
+    ] {
+        let pdf = page_with(content, "", &[]);
+        assert!(
+            matches!(pdf.page(0, 1.0), Err(Error::TooLarge)),
+            "{content}"
+        );
+        assert!(pdf.text(0).is_ok());
+    }
+    // Large numbers are fine if what they draw is not.
+    for content in [
+        "0.0000001 0 0 0.0000001 0 0 cm 1 0 0 rg 0 0 1000000000 2000000000 re f",
+        "1 0 0 rg -9999999 -9999999 99999999 99999999 re f",
+        "1 0 0 rg 0 0 100 200 re f [3 2] 0 d 0 0 1 RG 20 20 m 50 60 70 80 90 20 c S",
+    ] {
+        let image = page_with(content, "", &[]).page(0, 1.0).unwrap();
+        assert_eq!(pixel(&image, 5, 5), RED, "{content}");
+    }
+}
+
+#[test]
+fn stops_before_what_multiplies_without_end() {
+    // Each drawing has ten times the one before.
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 200]";
+    let mut forms = vec![stream(form, SQUARES)];
+    for number in 5..14 {
+        let inner = format!("{form} /Resources << /XObject << /F {number} 0 R >> >>");
+        forms.push(stream(&inner, &"/F Do ".repeat(10)));
+    }
+    let pdf = page_with("/F Do", "/XObject << /F 14 0 R >>", &forms);
+    assert!(matches!(pdf.page(0, 1.0), Err(Error::TooLarge)));
+    assert!(matches!(pdf.text(0), Err(Error::TooLarge)));
+    // Only two levels are fine.
+    let pdf = page_with("/F Do", "/XObject << /F 7 0 R >>", &forms);
+    assert_eq!(pixel(&pdf.page(0, 1.0).unwrap(), 0, 199), RED);
+
+    // A letter that writes itself.
+    let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [0.1 0 0 0.1 0 0] \
+        /CharProcs << /a 6 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 \
+        /LastChar 97 /Widths [6] >>";
+    let letter = stream("", "6 0 0 0 9 9 d1 BT /F 1 Tf (aaaa) Tj ET");
+    let content = "BT /F 40 Tf 10 100 Td (aa) Tj ET";
+    let pdf = page_with(content, "/Font << /F 5 0 R >>", &[font.to_owned(), letter]);
+    assert!(matches!(pdf.page(0, 1.0), Err(Error::TooLarge)));
+    let letter = stream("", "6 0 0 0 9 9 d1 0 0 9 9 re f");
+    let pdf = page_with(content, "/Font << /F 5 0 R >>", &[font.to_owned(), letter]);
+    assert_eq!(pixel(&pdf.page(0, 1.0).unwrap(), 12, 95), [0, 0, 0, 255]);
+}
+
+#[test]
+fn stops_before_decompressing_too_much() {
+    // 600 MB of spaces, compressed twice to fit in some kilobytes.
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    for _ in 0..600 {
+        encoder.write_all(&[b' '; 1 << 20]).unwrap();
+    }
+    let content = compress(&encoder.finish().unwrap());
+    assert!(content.len() < 1 << 20);
+    // Without a table of objects, which hayro repairs.
+    let mut file = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+        2 0 obj << /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 9 9] >> endobj\n\
+        3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R >> endobj\n"
+        .to_vec();
+    file.extend(
+        format!(
+            "4 0 obj << /Filter [/FlateDecode /FlateDecode] /Length {} >>\nstream\n",
+            content.len()
+        )
+        .bytes(),
+    );
+    file.extend(&content);
+    file.extend(b"\nendstream endobj\ntrailer << /Root 1 0 R >>\n");
+    let pdf = Pdf::new(file).unwrap();
+    assert!(matches!(pdf.page(0, 1.0), Err(Error::TooLarge)));
+    assert!(matches!(pdf.text(0), Err(Error::TooLarge)));
+
+    let image = "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 1";
+    let image = stream(&format!("{image} /Width 60000 /Height 60000"), "x");
+    let pdf = page_with(
+        "100 0 0 200 0 0 cm /I Do",
+        "/XObject << /I 5 0 R >>",
+        &[image],
+    );
+    assert!(matches!(pdf.page(0, 1.0), Err(Error::TooLarge)));
 }

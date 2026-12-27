@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+mod check;
 mod navigation;
 mod text;
 
@@ -17,7 +18,7 @@ use hayro::{
     RenderCache, RenderSettings,
     hayro_interpret::{InterpreterSettings, font::FontQuery, util::TransformExt},
     hayro_syntax::{self, LoadPdfError, page::Page},
-    kurbo::Affine,
+    kurbo::{self, Affine},
     render_into,
     vello_cpu::{
         Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit,
@@ -152,7 +153,6 @@ impl Pdf {
             return Err(Error::TooLarge);
         }
         guard(|| {
-            let mut context = RenderContext::new(width, height);
             // The page fills whole pixels, so its edges are sharp.
             let (page_width, page_height) = page.render_dimensions();
             let (full_width, full_height) = scaled_size(page, scale);
@@ -162,6 +162,11 @@ impl Pdf {
                     f64::from(full_height) / f64::from(page_height),
                 )
                 * page.initial_transform(true).to_kurbo();
+            if check::parts(page)? || check::is_suspicious(page, transform) {
+                let area = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+                check::rehearse(&self.document, page, transform, area);
+            }
+            let mut context = RenderContext::new(width, height);
             // Keeping the cache for other pages would save about two milliseconds
             // in pages of text, but it grows without limit.
             render_into(
@@ -191,7 +196,10 @@ impl Pdf {
     /// Reads the text of a page and the place of each word.
     pub fn text(&self, page: usize) -> Result<PageText, Error> {
         let page = self.get(page)?;
-        guard(|| Ok(text::read(&self.document, page)))
+        guard(|| {
+            check::parts(page)?;
+            Ok(text::read(&self.document, page))
+        })
     }
 
     /// The contents that the document offers to move around it, in order. Empty if
@@ -227,8 +235,13 @@ fn scaled_size(page: &Page, scale: f32) -> (u32, u32) {
 fn guard<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     // What `work` changes is not used again after a panic, except what hayro
     // keeps from the file, which it only fills once each part is complete.
-    catch_unwind(AssertUnwindSafe(work))
-        .unwrap_or_else(|_| Err(Error::Damaged("the PDF could not be processed".into())))
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|panic| {
+        Err(if panic.is::<check::Exceeded>() {
+            Error::TooLarge
+        } else {
+            Error::Damaged("the PDF could not be processed".into())
+        })
+    })
 }
 
 /// Text outside of the pages: UTF-16 or UTF-8 with a mark, or the encoding of

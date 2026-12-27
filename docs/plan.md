@@ -32,8 +32,7 @@ and Kindle support stay in Hanni.
    instructions come from `fearless_simd`, which keeps it inside. In that code
    write the steps as `#[inline(always)]` functions, not as large closures, or
    they lose those instructions.
-2. **PDF.** In progress: it draws pages and reads their text,
-   contents and links. See [below](#pdf).
+2. **PDF.** Done, except replacing the helper of Hanni. See [below](#pdf).
 3. **EPUB.** The CSS that books really use, not a whole browser. This is the
    largest step.
 4. **CBR.** Last. It depends on finding a RAR reader whose license fits.
@@ -75,7 +74,7 @@ Each phase is one pull request and ends with results to review.
    less similar replacement. CMYK photos have slightly different colors.
    The letters were the same, but grouping them in words is ours. Of
    6000 damaged files, 10 went over 1.5 GB or 20 seconds or panicked, against 2
-   with Poppler, so the separate process stays necessary.
+   with Poppler, so the separate process stays necessary. Phase 5 improves this.
 2. **Drawing.** Done: open from memory or with a password, page count, size,
    title and author; draw a page at any scale, or only a part of it, which
    zooming needs. Chinese, Japanese and Korean without an embedded font use one
@@ -100,8 +99,17 @@ Each phase is one pull request and ends with results to review.
    address, and it ignores links to files, programs, scripts and other documents.
    Contents and links are the same as with Poppler in our files, except those
    that are ignored on purpose.
-5. **Resistance.** Changed and cut files, password-protected ones, and limits of
-   pages, pixels and memory.
+5. **Resistance.** Done, in `src/pdf/check.rs`. hayro cannot be stopped once it
+   starts, so Minji looks at each page before. A quick look finds huge numbers,
+   parts inside other parts, and streams or images that take too much memory.
+   Only a suspicious page is then rehearsed: hayro goes through it, but Minji
+   counts the work instead of drawing, and stops at a limit.
+   - Of 12000 damaged files, none crashed, went over 1.5 GB or took more than 20
+     seconds. Before, 10 of each 6000 did.
+   - About 35 of each 6000 now give an error where a page, often wrong, was drawn
+     before: they draw something billions of times larger than the page.
+   - Files made to attack still find other ways, such as a color function with
+     thousands of steps. The separate process stays necessary.
 6. **Hanni.** Replace its Poppler helper, in Hanni and with its own review.
 
 Known risks:
