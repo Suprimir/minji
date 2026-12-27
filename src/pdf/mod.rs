@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+mod text;
+
 use std::{
     fs::File,
     io::Read,
@@ -21,6 +23,8 @@ use hayro::{
         color::palette::css::WHITE, peniko::ImageAlphaType,
     },
 };
+
+pub use text::{PageText, Rect, Word};
 
 use crate::{Error, Image, clean_text, fonts, image::MAX_PIXELS};
 
@@ -177,6 +181,12 @@ impl Pdf {
             let rgba = pixmap.take_rgba8(ImageAlphaType::AlphaPremultiplied);
             Ok(Image::from_rgba(area.width, area.height, rgba))
         })
+    }
+
+    /// Reads the text of a page and the place of each word.
+    pub fn text(&self, page: usize) -> Result<PageText, Error> {
+        let page = self.get(page)?;
+        guard(|| Ok(text::read(&self.document, page)))
     }
 
     fn get(&self, page: usize) -> Result<&Page<'_>, Error> {

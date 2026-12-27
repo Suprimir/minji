@@ -7,7 +7,7 @@
 use std::{
     env,
     error::Error,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::File,
     io::{BufWriter, Read, Seek, Write},
     path::Path,
@@ -21,16 +21,23 @@ const PDF_SCALE: f32 = 2.0;
 
 const USAGE: &str = "Usage:
   minji FILE                  show what the file is
-  minji FILE PAGE OUTPUT.png  save a page as a new image";
+  minji FILE PAGE OUTPUT.png  save a page as a new image
+  minji FILE --text PAGE      show the text of a PDF page
+  minji FILE --find WORDS     search in a PDF";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [file] => describe(file.as_ref()),
-        [file, page, output] => match page.to_str().and_then(|page| page.parse().ok()) {
-            Some(page) if page > 0 => save_page(file.as_ref(), page, output.as_ref()),
-            _ => Err("PAGE must be a number, from 1".into()),
-        },
+        [file, option, page] if option == "--text" => {
+            page_number(page).and_then(|page| show_text(file.as_ref(), page))
+        }
+        [file, option, words] if option == "--find" => {
+            find(file.as_ref(), &words.to_string_lossy())
+        }
+        [file, page, output] => {
+            page_number(page).and_then(|page| save_page(file.as_ref(), page, output.as_ref()))
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -42,6 +49,13 @@ fn main() -> ExitCode {
             eprintln!("Error: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn page_number(text: &OsStr) -> Result<usize, Box<dyn Error>> {
+    match text.to_str().and_then(|text| text.parse().ok()) {
+        Some(page) if page > 0 => Ok(page),
+        _ => Err("PAGE must be a number, from 1".into()),
     }
 }
 
@@ -87,6 +101,43 @@ fn describe_book(title: &Option<String>, author: &Option<String>) {
     if let Some(author) = author {
         println!("Author: {author}");
     }
+}
+
+fn open_pdf(path: &Path) -> Result<Pdf, Box<dyn Error>> {
+    if detect(path)? != Format::Pdf {
+        return Err("only PDF documents have text for now".into());
+    }
+    Ok(Pdf::open(path)?)
+}
+
+fn show_text(path: &Path, page: usize) -> Result<(), Box<dyn Error>> {
+    println!("{}", open_pdf(path)?.text(page - 1)?.text());
+    Ok(())
+}
+
+/// Shows the line of each result, with its page and its place in points.
+fn find(path: &Path, words: &str) -> Result<(), Box<dyn Error>> {
+    let pdf = open_pdf(path)?;
+    let mut count = 0;
+    for number in 0..pdf.page_count() {
+        let page = pdf.text(number)?;
+        let text = page.text();
+        for found in page.find(words) {
+            let start = text[..found.start].rfind('\n').map_or(0, |at| at + 1);
+            let end = text[found.end..]
+                .find('\n')
+                .map_or(text.len(), |at| found.end + at);
+            let line = text[start..end].replace('\n', " ");
+            let place = page.bounds(found);
+            let (x, y) = place
+                .first()
+                .map_or((0.0, 0.0), |place| (place.left, place.top));
+            println!("{:>5}  {x:.0},{y:.0}  {line}", number + 1);
+            count += 1;
+        }
+    }
+    println!("Found: {count}");
+    Ok(())
 }
 
 fn save_page(path: &Path, page: usize, output: &Path) -> Result<(), Box<dyn Error>> {

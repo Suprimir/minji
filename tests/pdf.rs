@@ -4,7 +4,7 @@
 
 //! Every document here is made by the test itself.
 
-use minji::{Area, Error, Image, Pdf};
+use minji::{Area, Error, Image, PageText, Pdf};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -193,6 +193,7 @@ fn a_cut_or_changed_file_does_not_panic() {
     for end in 0..whole.len() {
         if let Ok(pdf) = Pdf::new(whole[..end].to_vec()) {
             let _ = pdf.page(0, 1.0);
+            let _ = pdf.text(0);
         }
     }
     for index in 0..whole.len() {
@@ -200,6 +201,7 @@ fn a_cut_or_changed_file_does_not_panic() {
         changed[index] ^= 0x15;
         if let Ok(pdf) = Pdf::new(changed) {
             let _ = pdf.page(0, 1.0);
+            let _ = pdf.text(0);
         }
     }
 }
@@ -234,4 +236,187 @@ fn a_document_can_be_used_from_several_threads() {
             scope.spawn(|| assert!(pdf.page(0, 1.0).unwrap() == alone));
         }
     });
+}
+
+/// A page of 400 by 400 points that writes with Helvetica as `/F`.
+fn text_page(content: &str) -> PageText {
+    let font = "/MediaBox [0 0 400 400] /Resources << /Font << /F << /Type /Font \
+        /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >>";
+    Pdf::new(one_page(content, font)).unwrap().text(0).unwrap()
+}
+
+/// The same with a font whose codes from `a` mean these letters, all half as
+/// wide as high.
+fn text_page_with(letters: &str, content: &str) -> PageText {
+    let mut map = String::from("1 begincodespacerange <00> <ff> endcodespacerange ");
+    for (code, letter) in (b'a'..).zip(letters.chars()) {
+        map += &format!(
+            "1 beginbfchar <{code:02x}> <{:04x}> endbfchar ",
+            letter as u32
+        );
+    }
+    let widths = "500 ".repeat(26);
+    let file = document(
+        &[
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 400 400] >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R \
+             /Resources << /Font << /F 5 0 R >> >> >>"
+                .to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            format!(
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 97 \
+                 /LastChar 122 /Widths [{widths}] /ToUnicode 6 0 R >>"
+            ),
+            format!("<< /Length {} >>\nstream\n{map}\nendstream", map.len()),
+        ],
+        "",
+    );
+    Pdf::new(file).unwrap().text(0).unwrap()
+}
+
+fn found(page: &PageText, query: &str) -> Vec<String> {
+    let ranges = page.find(query).into_iter();
+    ranges.map(|range| page.text()[range].to_owned()).collect()
+}
+
+#[test]
+fn reads_words_and_lines() {
+    let page =
+        text_page("BT /F 20 Tf 22 TL 50 300 Td (One  two) Tj T* [(thr) 20 (ee) -300 (four)] TJ ET");
+    assert_eq!(page.text(), "One two\nthree four");
+    let words: Vec<_> = page
+        .words()
+        .iter()
+        .map(|word| &page.text()[word.range.clone()])
+        .collect();
+    assert_eq!(words, ["One", "two", "three", "four"]);
+    let bounds = page.words()[0].bounds;
+    assert_eq!(bounds.left, 50.0);
+    assert!(bounds.top < 90.0 && bounds.bottom > 100.0, "{bounds:?}");
+    assert!((80.0..95.0).contains(&bounds.right), "{bounds:?}");
+
+    let page = Pdf::new(one_page(SQUARES, "")).unwrap().text(0).unwrap();
+    assert_eq!(page.text(), "");
+    assert!(page.words().is_empty());
+    assert!(page.find("a").is_empty());
+    assert_eq!(page.select((0.0, 0.0), (50.0, 50.0)), 0..0);
+}
+
+#[test]
+fn text_with_separated_or_repeated_letters() {
+    // Five points between each letter, and more between words.
+    let page = text_page("BT /F 20 Tf 5 Tc 50 300 Td (SPACED) Tj 30 -200 Td (TITLE) Tj ET");
+    assert_eq!(page.text(), "SPACED\nTITLE");
+    // Twice in almost the same place, to look bold.
+    let page = text_page("BT /F 20 Tf 50 300 Td (Bold) Tj ET BT /F 20 Tf 50.3 300 Td (Bold) Tj ET");
+    assert_eq!(page.text(), "Bold");
+    // A small letter must not hide the same one in another size.
+    let page = text_page("BT /F 20 Tf 100 200 Td (e) Tj ET BT /F 10 Tf 50 100 Td (e) Tj ET");
+    assert_eq!(page.text(), "e\ne");
+}
+
+#[test]
+fn text_that_is_not_seen() {
+    // Invisible, as in scans with recognized text, and outside of the page.
+    let page = text_page("BT 3 Tr /F 20 Tf 50 300 Td (hidden) Tj 0 500 Td (outside) Tj ET");
+    assert_eq!(page.text(), "hidden");
+}
+
+#[test]
+fn text_in_any_direction() {
+    for (matrix, upright) in [
+        ("0 1 -1 0 200 100", false),
+        ("-1 0 0 -1 300 200", true),
+        ("0.9 0.4 -0.4 0.9 100 100", true),
+    ] {
+        let page = text_page(&format!("BT /F 20 Tf {matrix} Tm (Some words) Tj ET"));
+        assert_eq!(page.text(), "Some words", "{matrix}");
+        let bounds = page.words()[1].bounds;
+        let wide = bounds.right - bounds.left > bounds.bottom - bounds.top;
+        assert_eq!(wide, upright, "{matrix}");
+    }
+}
+
+#[test]
+fn hebrew_reads_from_right_to_left_whichever_way_it_is_saved() {
+    // The codes a, b, c, d and e are these letters, and f and g a number.
+    let letters = "אבגדה12";
+    // "אבג דה 12", saved as it is seen from left to right.
+    let seen = "BT /F 20 Tf 100 300 Td (fg) Tj 30 0 Td (ed) Tj 30 0 Td (cba) Tj ET";
+    let page = text_page_with(letters, seen);
+    assert_eq!(page.text(), "אבג דה 12");
+    // The same, but each letter saved as it is read.
+    let mut read = String::from("BT /F 20 Tf ");
+    for (x, letter) in [(180, 'a'), (170, 'b'), (160, 'c'), (140, 'd'), (130, 'e')] {
+        read += &format!("1 0 0 1 {x} 300 Tm ({letter}) Tj ");
+    }
+    let page = text_page_with(letters, &(read + "1 0 0 1 100 300 Tm (fg) Tj ET"));
+    assert_eq!(page.text(), "אבג דה 12");
+    // From the middle of the first letter, on the right, to the left.
+    let range = page.select((189.0, 95.0), (161.0, 95.0));
+    assert_eq!(&page.text()[range], "אבג");
+}
+
+#[test]
+fn joins_loose_accents_and_separates_joined_letters() {
+    // "´" and "ı", as LaTeX did, and the letter "ﬁ".
+    let page = text_page_with("´eıaﬁn", "BT /F 20 Tf 50 300 Td [(da) 500 (b)] TJ ET");
+    assert_eq!(page.text(), "aé");
+    let page = text_page_with("´eıaﬁn", "BT /F 20 Tf 50 300 Td [(a) 500 (c) 0 (ef)] TJ ET");
+    assert_eq!(page.text(), "ífin");
+    assert_eq!(found(&page, "FIN"), ["fin"]);
+    let boxes = page.bounds(page.find("f")[0].clone());
+    assert!(
+        (boxes[0].right - boxes[0].left - 5.0).abs() < 0.1,
+        "{boxes:?}"
+    );
+}
+
+#[test]
+fn uses_the_real_text_when_the_document_gives_it() {
+    let page = text_page(
+        "BT /F 20 Tf 50 300 Td (a) Tj /Span << /ActualText (xyz) >> BDC (??) Tj EMC (b) Tj ET",
+    );
+    assert_eq!(page.text(), "axyzb");
+}
+
+#[test]
+fn finds_text_as_a_person_would() {
+    let page = text_page(
+        "BT /F 12 Tf 14 TL 50 300 Td (Una CANCI\\323N que com-) Tj T* (ienza en el) Tj \
+         T* (a\\361o \\223bien-) Tj T* (hecho\\224) Tj ET",
+    );
+    assert_eq!(found(&page, "canción"), ["CANCIÓN"]);
+    assert_eq!(found(&page, "  cancion   que "), ["CANCIÓN que"]);
+    assert_eq!(found(&page, "comienza"), ["com-\nienza"]);
+    assert_eq!(found(&page, "el año"), ["el\naño"]);
+    assert_eq!(found(&page, "\"bien-hecho\""), ["“bien-\nhecho”"]);
+    assert_eq!(found(&page, "en").len(), 3);
+    assert!(found(&page, "").is_empty());
+    assert!(found(&page, " ").is_empty());
+    assert!(found(&page, "nothing").is_empty());
+    assert_eq!(page.bounds(page.find("comienza")[0].clone()).len(), 2);
+}
+
+#[test]
+fn selects_between_two_points() {
+    let page = text_page("BT /F 20 Tf 30 TL 50 300 Td (iiii iiii) Tj T* (Second) Tj ET");
+    let word = page.word_at(52.0, 95.0).unwrap();
+    assert_eq!(word.range, 0..4);
+    assert!(page.word_at(300.0, 300.0).is_none());
+    // Each "i" is 4.44 points wide.
+    let range = page.select((54.0, 95.0), (63.5, 95.0));
+    assert_eq!(range, 1..3);
+    let backward = page.select((63.5, 95.0), (54.0, 95.0));
+    assert_eq!(backward, range);
+    let all = page.select((0.0, 95.0), (390.0, 128.0));
+    assert_eq!(all, 0..page.text().len());
+    let boxes = page.bounds(all);
+    assert_eq!(boxes.len(), 2);
+    assert_eq!(boxes[0].left, 50.0);
+    assert!(page.bounds(3..3).is_empty());
+    assert!(page.bounds(500..900).is_empty());
 }

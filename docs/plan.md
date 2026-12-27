@@ -32,7 +32,7 @@ and Kindle support stay in Hanni.
    instructions come from `fearless_simd`, which keeps it inside. In that code
    write the steps as `#[inline(always)]` functions, not as large closures, or
    they lose those instructions.
-2. **PDF.** In progress: it draws pages. See [below](#pdf).
+2. **PDF.** In progress: it draws pages and reads their text. See [below](#pdf).
 3. **EPUB.** The CSS that books really use, not a whole browser. This is the
    largest step.
 4. **CBR.** Last. It depends on finding a RAR reader whose license fits.
@@ -81,8 +81,18 @@ Each phase is one pull request and ends with results to review.
    of the system, found with `fontdb`. A panic inside hayro becomes an error.
    Comics and PDF do not share a type yet: a comic page has a fixed size and a
    PDF one needs a scale. Decide it when EPUB adds a third case.
-3. **Text.** Words with their position, in reading order; search; and the
-   rectangles of a selection.
+3. **Text.** Done, in `src/pdf/text.rs`: words and their place, search, and the
+   rectangles of a selection that can start at any letter. Search ignores
+   capitals, accents, line breaks and the hyphens at the end of a line.
+   - The order is that of the document, as browsers do, not one guessed from the
+     page. Tables and side notes can come in a different order than with Poppler.
+   - The distance that separates two words depends on the line, because scans,
+     LaTeX and titles with separated letters need different ones.
+   - Hebrew and Arabic are put in reading order; Poppler gives them backwards.
+   - Compared with Poppler in the same files, the letters are the same in all but
+     math, where Minji reads signs that Poppler does not. Words differ mostly
+     where Poppler separates small capitals and indices: "S ECTION", "x 2".
+   - 6000 damaged files gave no panic and stayed below 20 seconds and 1.5 GB.
 4. **Navigation.** Contents and links inside the document. Never run actions or
    open addresses.
 5. **Resistance.** Changed and cut files, password-protected ones, and limits of

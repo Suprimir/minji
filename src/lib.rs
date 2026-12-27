@@ -15,6 +15,10 @@
 //! let document = minji::Pdf::open("document.pdf")?;
 //! // At twice its size: 144 pixels for each inch.
 //! let page = document.page(0, 2.0)?;
+//! let text = document.text(0)?;
+//! for found in text.find("minji") {
+//!     println!("{:?}", text.bounds(found));
+//! }
 //! # Ok::<(), minji::Error>(())
 //! ```
 
@@ -28,7 +32,7 @@ mod webp;
 pub use comic::{Comic, ComicInfo};
 pub use error::Error;
 pub use image::Image;
-pub use pdf::{Area, Pdf, PdfInfo};
+pub use pdf::{Area, PageText, Pdf, PdfInfo, Rect, Word};
 
 /// How far into a file the PDF header may start.
 const PDF_HEADER_SEARCH: usize = 1024;
