@@ -14,7 +14,7 @@ use std::{
     process::ExitCode,
 };
 
-use minji::{Comic, Format, Pdf};
+use minji::{Comic, Format, Pdf, Target};
 
 /// Pixels for each point of a PDF page: 144 for each inch.
 const PDF_SCALE: f32 = 2.0;
@@ -23,12 +23,18 @@ const USAGE: &str = "Usage:
   minji FILE                  show what the file is
   minji FILE PAGE OUTPUT.png  save a page as a new image
   minji FILE --text PAGE      show the text of a PDF page
-  minji FILE --find WORDS     search in a PDF";
+  minji FILE --find WORDS     search in a PDF
+  minji FILE --contents       show the contents of a PDF
+  minji FILE --links PAGE     show where the links of a PDF page go";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [file] => describe(file.as_ref()),
+        [file, option] if option == "--contents" => show_contents(file.as_ref()),
+        [file, option, page] if option == "--links" => {
+            page_number(page).and_then(|page| show_links(file.as_ref(), page))
+        }
         [file, option, page] if option == "--text" => {
             page_number(page).and_then(|page| show_text(file.as_ref(), page))
         }
@@ -105,13 +111,45 @@ fn describe_book(title: &Option<String>, author: &Option<String>) {
 
 fn open_pdf(path: &Path) -> Result<Pdf, Box<dyn Error>> {
     if detect(path)? != Format::Pdf {
-        return Err("only PDF documents have text for now".into());
+        return Err("this only works with PDF documents for now".into());
     }
     Ok(Pdf::open(path)?)
 }
 
 fn show_text(path: &Path, page: usize) -> Result<(), Box<dyn Error>> {
     println!("{}", open_pdf(path)?.text(page - 1)?.text());
+    Ok(())
+}
+
+fn show_contents(path: &Path) -> Result<(), Box<dyn Error>> {
+    for heading in open_pdf(path)?.contents()? {
+        let page = heading
+            .place
+            .map_or("-".to_owned(), |place| (place.page + 1).to_string());
+        println!("{page:>5}  {}{}", "  ".repeat(heading.level), heading.title);
+    }
+    Ok(())
+}
+
+fn show_links(path: &Path, page: usize) -> Result<(), Box<dyn Error>> {
+    let pdf = open_pdf(path)?;
+    let text = pdf.text(page - 1)?;
+    for link in pdf.links(page - 1)? {
+        let words: Vec<_> = link
+            .areas
+            .iter()
+            .map(|area| {
+                let middle = f32::midpoint(area.top, area.bottom);
+                &text.text()[text.select((area.left, middle), (area.right, middle))]
+            })
+            .collect();
+        match link.target {
+            Target::Place(place) => print!("page {}", place.page + 1),
+            Target::Address(address) => print!("{address}"),
+            _ => print!("?"),
+        }
+        println!("  {}", words.join(" ").replace('\n', " "));
+    }
     Ok(())
 }
 

@@ -4,7 +4,7 @@
 
 //! Every document here is made by the test itself.
 
-use minji::{Area, Error, Image, PageText, Pdf};
+use minji::{Area, Error, Image, PageText, Pdf, Target};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -419,4 +419,181 @@ fn selects_between_two_points() {
     assert_eq!(boxes[0].left, 50.0);
     assert!(page.bounds(3..3).is_empty());
     assert!(page.bounds(500..900).is_empty());
+}
+
+/// Three pages, the second one rotated and the third one with another box, with
+/// these annotations in the first page and these additions to the catalog.
+fn document_with_links(annotations: &str, catalog: &str, others: &[&str]) -> Pdf {
+    let mut objects = vec![
+        "<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] /MediaBox [0 0 100 200] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{annotations}] >>"),
+        "<< /Type /Page /Parent 2 0 R /Rotate 90 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /CropBox [10 20 90 180] >>".to_owned(),
+    ];
+    objects.extend(others.iter().map(|&object| object.to_owned()));
+    let file = document(&objects, "");
+    let text = String::from_utf8(file).unwrap();
+    // The table of objects is wrong after this, so it also tests the repair.
+    let text = text.replacen("/Pages 2 0 R", &format!("/Pages 2 0 R {catalog}"), 1);
+    Pdf::new(text.into_bytes()).unwrap()
+}
+
+fn link(target: &str) -> String {
+    format!("<< /Subtype /Link /Rect [10 150 60 170] {target} >>")
+}
+
+/// The page and position where the only link of the first page goes.
+fn goes_to(target: &str, catalog: &str, others: &[&str]) -> Option<(usize, f32, f32)> {
+    let pdf = document_with_links(&link(target), catalog, others);
+    let links = pdf.links(0).unwrap();
+    assert!(links.len() <= 1);
+    links.first().map(|link| match &link.target {
+        Target::Place(place) => (place.page, place.x, place.y),
+        other => panic!("{other:?}"),
+    })
+}
+
+#[test]
+fn links_go_to_a_place_of_the_document() {
+    let go = |target: &str| goes_to(target, "", &[]);
+    assert_eq!(go("/Dest [3 0 R /XYZ 20 150 0]"), Some((0, 20.0, 50.0)));
+    assert_eq!(
+        go("/A << /S /GoTo /D [5 0 R /XYZ 20 150 null] >>"),
+        Some((2, 10.0, 30.0))
+    );
+    assert_eq!(go("/Dest [5 0 R /FitH 100]"), Some((2, 0.0, 80.0)));
+    assert_eq!(
+        go("/Dest [3 0 R /FitR 20 30 40 50]"),
+        Some((0, 20.0, 150.0))
+    );
+    assert_eq!(go("/Dest [3 0 R /Fit]"), Some((0, 0.0, 0.0)));
+    assert_eq!(go("/Dest [3 0 R]"), Some((0, 0.0, 0.0)));
+    assert_eq!(go("/Dest [1 /Fit]"), Some((1, 0.0, 0.0)));
+    // In the rotated page, going up is going to the right.
+    assert_eq!(go("/Dest [4 0 R /XYZ 20 150 0]"), Some((1, 150.0, 20.0)));
+    // Out of the page it stays at its edge.
+    assert_eq!(go("/Dest [3 0 R /XYZ -5 9999 0]"), Some((0, 0.0, 0.0)));
+    for nowhere in [
+        "/Dest [9 0 R /Fit]",
+        "/Dest [7 /Fit]",
+        "/Dest [-1 /Fit]",
+        "/Dest []",
+        "/Dest (x)",
+        "",
+    ] {
+        assert_eq!(go(nowhere), None, "{nowhere}");
+    }
+}
+
+#[test]
+fn links_can_use_names() {
+    let old = "/Dests << /one [4 0 R /Fit] /two << /D [5 0 R /Fit] >> >>";
+    assert_eq!(goes_to("/Dest /one", old, &[]), Some((1, 0.0, 0.0)));
+    assert_eq!(goes_to("/Dest /two", old, &[]), Some((2, 0.0, 0.0)));
+    // The second branch goes back to the start of the tree.
+    let tree = [
+        "<< /Kids [7 0 R 8 0 R] >>",
+        "<< /Names [(a) [4 0 R /Fit] (b) << /D [5 0 R /Fit] >>] >>",
+        "<< /Kids [6 0 R] /Names [(c) 9 0 R (cut)] >>",
+        "[3 0 R /Fit]",
+    ];
+    let go = |name: &str| {
+        let target = format!("/A << /S /GoTo /D ({name}) >>");
+        goes_to(&target, "/Names << /Dests 6 0 R >>", &tree).map(|place| place.0)
+    };
+    assert_eq!(go("a"), Some(1));
+    assert_eq!(go("b"), Some(2));
+    assert_eq!(go("c"), Some(0));
+    assert_eq!(go("cut"), None);
+}
+
+#[test]
+fn links_only_give_safe_addresses() {
+    let address = |action: &str| {
+        let links = document_with_links(&link(&format!("/A << {action} >>")), "", &[]).links(0);
+        links.unwrap().pop().map(|link| link.target)
+    };
+    for good in [
+        "https://example.com/a?b=1",
+        "HTTP://example.com",
+        "mailto:a@example.com",
+    ] {
+        let expected = Target::Address(good.to_owned());
+        assert_eq!(address(&format!("/S /URI /URI ({good})")), Some(expected));
+    }
+    for bad in [
+        "/S /URI /URI (file:///etc/passwd)",
+        "/S /URI /URI (javascript:alert\\(1\\))",
+        "/S /URI /URI (https://example.com/\\n--option)",
+        "/S /URI /URI (example.com)",
+        "/S /Launch /F (program)",
+        "/S /JavaScript /JS (app.alert\\(1\\))",
+        "/S /GoToR /F (other.pdf) /D [0 /Fit]",
+    ] {
+        assert_eq!(address(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn links_know_their_place() {
+    let areas = |link: &str| {
+        let links = document_with_links(link, "", &[]).links(0).unwrap();
+        let areas = links.into_iter().flat_map(|link| link.areas);
+        areas
+            .map(|area| [area.left, area.top, area.right, area.bottom])
+            .collect::<Vec<_>>()
+    };
+    let go = "/Dest [3 0 R /Fit]";
+    assert_eq!(areas(&link(go)), [[10.0, 30.0, 60.0, 50.0]]);
+    // Two lines.
+    let lines = "/QuadPoints [30 170 60 170 30 160 60 160 10 160 40 160 10 150 40 150]";
+    assert_eq!(
+        areas(&link(&format!("{go} {lines}"))),
+        [[30.0, 30.0, 60.0, 40.0], [10.0, 40.0, 40.0, 50.0]]
+    );
+    // Lines out of the link are wrong, so they do not count.
+    assert_eq!(
+        areas(&link(&format!("{go} /QuadPoints [0 0 9 0 0 9 9 9]"))),
+        [[10.0, 30.0, 60.0, 50.0]]
+    );
+    assert!(areas(&link(&format!("{go} /F 2"))).is_empty());
+    assert!(areas(&format!("<< /Subtype /Link {go} >>")).is_empty());
+    assert!(
+        areas(&format!(
+            "<< /Subtype /Link /Rect [500 500 600 600] {go} >>"
+        ))
+        .is_empty()
+    );
+    assert!(areas(&format!("<< /Subtype /Text /Rect [10 150 60 170] {go} >>")).is_empty());
+}
+
+#[test]
+fn reads_the_contents() {
+    let headings = [
+        "<< /First 7 0 R /Last 9 0 R >>",
+        "<< /Title (One) /Dest [3 0 R /Fit] /First 8 0 R /Next 9 0 R >>",
+        "<< /Title <FEFF00C10062> /A << /S /GoTo /D [5 0 R /FitH 100] >> /Next 8 0 R >>",
+        "<< /Title (Last) /A << /S /URI /URI (https://example.com) >> /Next 7 0 R >>",
+    ];
+    let pdf = document_with_links("", "/Outlines 6 0 R", &headings);
+    let contents = pdf.contents().unwrap();
+    let contents: Vec<_> = contents
+        .iter()
+        .map(|heading| {
+            (
+                heading.title.as_str(),
+                heading.level,
+                heading.place.map(|place| place.page),
+            )
+        })
+        .collect();
+    assert_eq!(
+        contents,
+        [("One", 0, Some(0)), ("Áb", 1, Some(2)), ("Last", 0, None)]
+    );
+
+    let pdf = Pdf::new(one_page(SQUARES, "")).unwrap();
+    assert!(pdf.contents().unwrap().is_empty());
+    assert!(pdf.links(0).unwrap().is_empty());
+    assert!(matches!(pdf.links(1), Err(Error::PageNotFound)));
 }

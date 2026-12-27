@@ -32,7 +32,8 @@ and Kindle support stay in Hanni.
    instructions come from `fearless_simd`, which keeps it inside. In that code
    write the steps as `#[inline(always)]` functions, not as large closures, or
    they lose those instructions.
-2. **PDF.** In progress: it draws pages and reads their text. See [below](#pdf).
+2. **PDF.** In progress: it draws pages and reads their text,
+   contents and links. See [below](#pdf).
 3. **EPUB.** The CSS that books really use, not a whole browser. This is the
    largest step.
 4. **CBR.** Last. It depends on finding a RAR reader whose license fits.
@@ -93,8 +94,12 @@ Each phase is one pull request and ends with results to review.
      math, where Minji reads signs that Poppler does not. Words differ mostly
      where Poppler separates small capitals and indices: "S ECTION", "x 2".
    - 6000 damaged files gave no panic and stayed below 20 seconds and 1.5 GB.
-4. **Navigation.** Contents and links inside the document. Never run actions or
-   open addresses.
+4. **Navigation.** Done, in `src/pdf/navigation.rs`: contents with their levels,
+   and links with their areas, to a place of the document or to an `http`,
+   `https` or `mailto` address. Minji only says where they go. It never opens an
+   address, and it ignores links to files, programs, scripts and other documents.
+   Contents and links are the same as with Poppler in our files, except those
+   that are ignored on purpose.
 5. **Resistance.** Changed and cut files, password-protected ones, and limits of
    pages, pixels and memory.
 6. **Hanni.** Replace its Poppler helper, in Hanni and with its own review.

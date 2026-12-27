@@ -32,7 +32,7 @@ mod webp;
 pub use comic::{Comic, ComicInfo};
 pub use error::Error;
 pub use image::Image;
-pub use pdf::{Area, PageText, Pdf, PdfInfo, Rect, Word};
+pub use pdf::{Area, Heading, Link, PageText, Pdf, PdfInfo, Place, Rect, Target, Word};
 
 /// How far into a file the PDF header may start.
 const PDF_HEADER_SEARCH: usize = 1024;

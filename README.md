@@ -4,10 +4,10 @@ An engine, written in Rust, that opens and draws PDF, EPUB and comic files the
 same way on Linux, Windows and macOS. It is being built for
 [Hanni](https://github.com/Suprimir/hanni), and other programs can use it too.
 
-**Experimental.** Today Minji recognizes the type of a file, draws PDF documents,
-finds and selects their text, and draws CBZ comics with PNG, JPEG, WebP and GIF
-pages. It cannot follow the links or contents of a PDF yet, nor draw EPUB or CBR
-files.
+**Experimental.** Today Minji recognizes the type of a file and draws CBZ comics
+with PNG, JPEG, WebP and GIF pages. It also draws PDF documents, finds and selects
+their text, and reads their contents and links. It cannot draw EPUB or CBR files
+yet.
 
 A damaged PDF can still take too much time or memory. Open files that you do not
 trust in a separate process with limits.
@@ -18,6 +18,8 @@ cargo run --release -- comic.cbz 1 cover.png # save a page as an image
 cargo run --release -- book.pdf 1 page.png   # the same with a PDF
 cargo run --release -- book.pdf --text 1     # the text of a page
 cargo run --release -- book.pdf --find "two words"
+cargo run --release -- book.pdf --contents
+cargo run --release -- book.pdf --links 1
 ```
 
 See the [plan](docs/plan.md) for what comes next.

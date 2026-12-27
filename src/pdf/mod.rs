@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+mod navigation;
 mod text;
 
 use std::{
@@ -9,7 +10,7 @@ use std::{
     io::Read,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use hayro::{
@@ -24,6 +25,8 @@ use hayro::{
     },
 };
 
+use navigation::Places;
+pub use navigation::{Heading, Link, Place, Target};
 pub use text::{PageText, Rect, Word};
 
 use crate::{Error, Image, clean_text, fonts, image::MAX_PIXELS};
@@ -35,6 +38,7 @@ pub struct Pdf {
     document: hayro_syntax::Pdf,
     info: PdfInfo,
     settings: InterpreterSettings,
+    places: OnceLock<Places>,
 }
 
 /// What the document says about itself.
@@ -103,6 +107,7 @@ impl Pdf {
             document,
             info,
             settings,
+            places: OnceLock::new(),
         })
     }
 
@@ -187,6 +192,22 @@ impl Pdf {
     pub fn text(&self, page: usize) -> Result<PageText, Error> {
         let page = self.get(page)?;
         guard(|| Ok(text::read(&self.document, page)))
+    }
+
+    /// The contents that the document offers to move around it, in order. Empty if
+    /// it has none.
+    pub fn contents(&self) -> Result<Vec<Heading>, Error> {
+        guard(|| Ok(navigation::contents(&self.document, self.places())))
+    }
+
+    /// The links of a page to other places of the document and to the web.
+    pub fn links(&self, page: usize) -> Result<Vec<Link>, Error> {
+        let page = self.get(page)?;
+        guard(|| Ok(navigation::links(&self.document, self.places(), page)))
+    }
+
+    fn places(&self) -> &Places {
+        self.places.get_or_init(|| Places::new(&self.document))
     }
 
     fn get(&self, page: usize) -> Result<&Page<'_>, Error> {
