@@ -32,13 +32,13 @@ and Kindle support stay in Hanni.
    instructions come from `fearless_simd`, which keeps it inside. In that code
    write the steps as `#[inline(always)]` functions, not as large closures, or
    they lose those instructions.
-2. **PDF.** Next. See [below](#pdf).
+2. **PDF.** In progress: it draws pages. See [below](#pdf).
 3. **EPUB.** The CSS that books really use, not a whole browser. This is the
    largest step.
 4. **CBR.** Last. It depends on finding a RAR reader whose license fits.
 
 The program also saves a page as an image, to test and compare results, and
-`cargo run --release --example speed -- comic.cbz` measures the speed.
+`cargo run --release --example speed -- FILE` measures the speed.
 
 ## PDF
 
@@ -75,10 +75,12 @@ Each phase is one pull request and ends with results to review.
    The letters were the same, but grouping them in words is ours. Of
    6000 damaged files, 10 went over 1.5 GB or 20 seconds or panicked, against 2
    with Poppler, so the separate process stays necessary.
-2. **Drawing.** Find a system font for Chinese, Japanese and Korean when it is not
-   embedded. Open from memory, page count, size, title and author; draw a page
-   at any scale, or only a part of it, which zooming needs. Also move what comics
-   and PDF share behind one type, if it is the same in both.
+2. **Drawing.** Done: open from memory or with a password, page count, size,
+   title and author; draw a page at any scale, or only a part of it, which
+   zooming needs. Chinese, Japanese and Korean without an embedded font use one
+   of the system, found with `fontdb`. A panic inside hayro becomes an error.
+   Comics and PDF do not share a type yet: a comic page has a fixed size and a
+   PDF one needs a scale. Decide it when EPUB adds a third case.
 3. **Text.** Words with their position, in reading order; search; and the
    rectangles of a selection.
 4. **Navigation.** Contents and links inside the document. Never run actions or

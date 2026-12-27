@@ -12,13 +12,11 @@ use std::{
 use quick_xml::{Reader, events::Event};
 use zip::{ZipArchive, result::ZipError};
 
-use crate::{Error, Image};
+use crate::{Error, Image, clean_text};
 
 const MAX_ENTRIES: usize = 20_000;
 const MAX_PAGE_BYTES: u64 = 64 << 20;
 const MAX_INFO_BYTES: u64 = 1 << 20;
-/// The longest title or author kept, in characters.
-const MAX_FIELD: usize = 512;
 
 /// An open CBZ comic. Pages are read from the file only when asked for.
 pub struct Comic<R> {
@@ -241,12 +239,12 @@ impl ComicInfo {
     }
 
     fn set(&mut self, field: &str, text: &str) {
-        let words: Vec<_> = text.split_whitespace().collect();
-        let value: String = words.join(" ").chars().take(MAX_FIELD).collect();
         match field {
-            "Title" => self.title = Some(value).filter(|value| !value.is_empty()),
-            "Writer" => self.author = Some(value).filter(|value| !value.is_empty()),
-            "Manga" => self.right_to_left = value.eq_ignore_ascii_case("YesAndRightToLeft"),
+            "Title" => self.title = clean_text(text),
+            "Writer" => self.author = clean_text(text),
+            "Manga" => {
+                self.right_to_left = text.trim().eq_ignore_ascii_case("YesAndRightToLeft");
+            }
             _ => {}
         }
     }

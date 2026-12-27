@@ -9,12 +9,15 @@ use std::{
     error::Error,
     ffi::OsString,
     fs::File,
-    io::{BufWriter, Read, Write},
+    io::{BufWriter, Read, Seek, Write},
     path::Path,
     process::ExitCode,
 };
 
-use minji::{Comic, Format};
+use minji::{Comic, Format, Pdf};
+
+/// Pixels for each point of a PDF page: 144 for each inch.
+const PDF_SCALE: f32 = 2.0;
 
 const USAGE: &str = "Usage:
   minji FILE                  show what the file is
@@ -51,17 +54,17 @@ fn detect(path: &Path) -> Result<Format, Box<dyn Error>> {
 fn describe(path: &Path) -> Result<(), Box<dyn Error>> {
     let format = detect(path)?;
     println!("Format: {format:?}");
-    if format != Format::Zip {
-        return Ok(());
+    match format {
+        Format::Zip => describe_comic(&Comic::open(path)?),
+        Format::Pdf => describe_pdf(&Pdf::open(path)?),
+        _ => {}
     }
-    let comic = Comic::open(path)?;
+    Ok(())
+}
+
+fn describe_comic<R: Read + Seek>(comic: &Comic<R>) {
     let info = comic.info();
-    if let Some(title) = &info.title {
-        println!("Title:  {title}");
-    }
-    if let Some(author) = &info.author {
-        println!("Author: {author}");
-    }
+    describe_book(&info.title, &info.author);
     if info.right_to_left {
         println!("Reads from right to left");
     }
@@ -69,14 +72,29 @@ fn describe(path: &Path) -> Result<(), Box<dyn Error>> {
     for page in 0..comic.page_count() {
         println!("{:>5}  {}", page + 1, comic.page_name(page).unwrap_or("?"));
     }
-    Ok(())
+}
+
+fn describe_pdf(pdf: &Pdf) {
+    let info = pdf.info();
+    describe_book(&info.title, &info.author);
+    println!("Pages:  {}", pdf.page_count());
+}
+
+fn describe_book(title: &Option<String>, author: &Option<String>) {
+    if let Some(title) = title {
+        println!("Title:  {title}");
+    }
+    if let Some(author) = author {
+        println!("Author: {author}");
+    }
 }
 
 fn save_page(path: &Path, page: usize, output: &Path) -> Result<(), Box<dyn Error>> {
-    if detect(path)? != Format::Zip {
-        return Err("only CBZ comics can be drawn for now".into());
-    }
-    let image = Comic::open(path)?.page(page - 1)?;
+    let image = match detect(path)? {
+        Format::Zip => Comic::open(path)?.page(page - 1)?,
+        Format::Pdf => Pdf::open(path)?.page(page - 1, PDF_SCALE)?,
+        _ => return Err("only PDF documents and CBZ comics can be drawn for now".into()),
+    };
     // A new file every time, so that a mistake cannot overwrite a book.
     let mut file = BufWriter::new(File::create_new(output)?);
     image.write_png(&mut file)?;

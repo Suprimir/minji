@@ -11,7 +11,7 @@ use image::{
 use crate::{Error, webp};
 
 /// The most pixels a page may have; as RGBA this is 160 MB.
-const MAX_PIXELS: u64 = 40_000_000;
+pub(crate) const MAX_PIXELS: u64 = 40_000_000;
 
 /// A drawn page: rows from top to bottom, four bytes (RGBA) per pixel.
 #[derive(Clone, PartialEq, Eq)]
@@ -28,11 +28,7 @@ impl Image {
         let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
         if reader.format() == Some(ImageFormat::WebP) {
             let (width, height, rgba) = webp::decode(bytes, MAX_PIXELS)?;
-            return Ok(Self {
-                width,
-                height,
-                rgba,
-            });
+            return Ok(Self::from_rgba(width, height, rgba));
         }
         let decoder = reader.into_decoder()?;
         let (width, height) = decoder.dimensions();
@@ -40,11 +36,16 @@ impl Image {
             return Err(Error::TooLarge);
         }
         let rgba = DynamicImage::from_decoder(decoder)?.into_rgba8().into_raw();
-        Ok(Self {
+        Ok(Self::from_rgba(width, height, rgba))
+    }
+
+    /// `rgba` must have four bytes for each pixel.
+    pub(crate) fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        Self {
             width,
             height,
             rgba,
-        })
+        }
     }
 
     pub fn width(&self) -> u32 {

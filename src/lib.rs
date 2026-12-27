@@ -4,23 +4,31 @@
 
 //! An engine that opens and draws PDF, EPUB and comic files.
 //!
-//! Experimental: today it recognizes the type of a file and draws CBZ comics.
+//! Experimental: today it recognizes the type of a file, and draws PDF documents
+//! and CBZ comics.
 //!
 //! ```no_run
 //! let mut comic = minji::Comic::open("comic.cbz")?;
 //! let cover = comic.page(0)?;
 //! println!("{} pages, cover {}x{}", comic.page_count(), cover.width(), cover.height());
+//!
+//! let document = minji::Pdf::open("document.pdf")?;
+//! // At twice its size: 144 pixels for each inch.
+//! let page = document.page(0, 2.0)?;
 //! # Ok::<(), minji::Error>(())
 //! ```
 
 mod comic;
 mod error;
+mod fonts;
 mod image;
+mod pdf;
 mod webp;
 
 pub use comic::{Comic, ComicInfo};
 pub use error::Error;
 pub use image::Image;
+pub use pdf::{Area, Pdf, PdfInfo};
 
 /// How far into a file the PDF header may start.
 const PDF_HEADER_SEARCH: usize = 1024;
@@ -57,6 +65,19 @@ impl Format {
             .any(|bytes| bytes == b"%PDF-")
             .then_some(Self::Pdf)
     }
+}
+
+/// The longest title or author kept, in characters.
+const MAX_FIELD: usize = 512;
+
+/// A title or an author in one line, or nothing if there is no text.
+fn clean_text(text: &str) -> Option<String> {
+    let words: Vec<_> = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let text: String = words.join(" ").chars().take(MAX_FIELD).collect();
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]
