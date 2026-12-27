@@ -8,7 +8,7 @@ use std::io::{Cursor, Write};
 
 use minji::{
     Epub, EpubChapter, EpubLayout, EpubMark, EpubPlace, EpubStyle, EpubTarget, Error, Image,
-    ReaderStyle,
+    ReaderStyle, Rect,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -875,4 +875,98 @@ fn stops_before_drawings_that_need_too_much() {
         let (mut book, layout) = with_chapter(&chapter, &[]);
         assert!(matches!(book.chapter(0, &layout), Err(Error::TooLarge)));
     }
+}
+
+#[test]
+fn cuts_words_at_the_end_of_lines() {
+    let words = "extensive wonderful unbelievable characteristics ".repeat(20);
+    let page = |rule: &str, words: &str| {
+        format!(
+            "<html lang='en'><head><style>p{{{rule}}} b{{hyphens:none}}</style></head>
+            <body><p>{words}</p></body></html>"
+        )
+    };
+    let open = |chapter: &str| {
+        let (mut book, mut layout) = with_chapter(chapter, &[]);
+        layout.width = 220.0;
+        layout.height = 5000.0;
+        layout.margin = 20.0;
+        book.chapter(0, &layout).unwrap()
+    };
+    // Which words are cut depends on the font, so it looks for a width that cuts one.
+    let widths = || (0..40).map(|step| 180.0 + step as f32 * 5.0);
+    let with_width = |chapter: &mut EpubChapter, width| {
+        let layout = EpubLayout {
+            width,
+            ..chapter.layout().clone()
+        };
+        chapter.set_layout(&layout).unwrap();
+        let mut words = chapter.find("wonderful").into_iter();
+        words.find(|word| chapter.bounds(word.clone()).len() == 2)
+    };
+    let mut cut = open(&page("-epub-hyphens: auto", &words));
+    let mut whole = open(&page("", &words));
+    // It takes less space, and nothing else changes for who uses the text.
+    let mut heights = (0.0, 0.0);
+    for width in widths() {
+        with_width(&mut cut, width);
+        assert_eq!(with_width(&mut whole, width), None);
+        heights = (heights.0 + cut.height(), heights.1 + whole.height());
+    }
+    assert!(heights.0 < heights.1, "{heights:?}");
+    assert_eq!(cut.text(), whole.text());
+    let found = cut.find("wonderful");
+    assert_eq!((found.len(), &found), (20, &whole.find("wonderful")));
+    let split = widths().find_map(|width| with_width(&mut cut, width));
+    let split = split.expect("no word is in two lines");
+    assert_eq!(cut.copy(split.clone()), "wonderful");
+    let parts = cut.bounds(split.clone());
+    for part in &parts {
+        let middle = f32::midpoint(part.top, part.bottom);
+        assert_eq!(cut.word_at(part.left + 2.0, middle), Some(split.clone()));
+    }
+    let start = (parts[0].left + 1.0, parts[0].top + 5.0);
+    let end = (parts[1].right - 1.0, parts[1].bottom - 5.0);
+    assert_eq!(cut.select(start, end), split);
+
+    // The hyphen is after the letters of the line.
+    let is_drawn = |chapter: &mut EpubChapter, line: Rect| {
+        let image = chapter.draw(line.top, line.bottom - line.top).unwrap();
+        let from = line.right.ceil() as u32;
+        (from..from + 5).any(|x| (0..image.height()).any(|y| pixel(&image, x, y)[0] < 128))
+    };
+    assert!(is_drawn(&mut cut, parts[0]));
+
+    // Those of the book are shown too, and some elements do not want them.
+    let mut own = open(&page("", &words.replace("wonder", "wonder\u{ad}")));
+    let is_cut = widths().any(|width| {
+        let word = with_width(&mut own, width);
+        word.is_some_and(|word| {
+            let line = own.bounds(word)[0];
+            is_drawn(&mut own, line)
+        })
+    });
+    assert!(is_cut);
+    // The reader can ask for them, and go back.
+    let mut reader = open(&page("", &words));
+    let layout = |hyphens| EpubLayout {
+        style: EpubStyle::Reader(ReaderStyle {
+            hyphens,
+            font_size: 16.0,
+            ..ReaderStyle::default()
+        }),
+        ..cut.layout().clone()
+    };
+    let mut places = Vec::new();
+    for hyphens in [false, true, false] {
+        reader.set_layout(&layout(hyphens)).unwrap();
+        assert_eq!(reader.text(), whole.text());
+        let words = reader.find("wonderful").into_iter();
+        places.push(words.map(|word| reader.bounds(word)).collect::<Vec<_>>());
+    }
+    assert_ne!(places[0], places[1]);
+    assert!(places[1].iter().any(|word| word.len() == 2));
+    assert_eq!(places[0], places[2]);
+    let mut bold = open(&page("hyphens: auto", &format!("<b>{words}</b>")));
+    assert!(widths().all(|width| with_width(&mut bold, width).is_none()));
 }

@@ -16,6 +16,7 @@ use parley::layout::{Cluster, ClusterSide, Line, PositionedLayoutItem};
 
 use super::{
     drawing::{self, Letter},
+    hyphens::{Added, Hyphen},
     pages::places,
 };
 use crate::{
@@ -55,6 +56,8 @@ struct Part {
     size: usize,
     starts_line: bool,
     keeps_spaces: bool,
+    /// The soft hyphens that the document has and the book does not.
+    added: Added,
 }
 
 struct Link {
@@ -72,6 +75,7 @@ pub(super) struct Lines {
     boxes: HashMap<NodeId, Rect>,
     /// The text inside of vector pictures, in the order of the chapter.
     drawn: Vec<Letter>,
+    pub hyphens: Vec<Hyphen>,
 }
 
 struct Block {
@@ -95,7 +99,11 @@ impl Part {
 
 impl Text {
     /// `ours` is an element that is not of the book.
-    pub fn read(document: &BaseDocument, ours: NodeId) -> Self {
+    pub fn read(
+        document: &BaseDocument,
+        ours: NodeId,
+        mut hyphens: HashMap<NodeId, Added>,
+    ) -> Self {
         let mut text = Self::default();
         let body = document.query_selector("body").ok().flatten();
         let Some(body) = body.or(document.try_root_element().map(|root| root.id)) else {
@@ -112,7 +120,8 @@ impl Text {
                 continue;
             };
             if let NodeData::Text(data) = &node.data {
-                let content = &data.content;
+                let added = hyphens.remove(&id).unwrap_or_default();
+                let content = &added.remove(&data.content);
                 text.by_node.insert(id, text.parts.len());
                 text.parts.push(Part {
                     node: id,
@@ -121,6 +130,7 @@ impl Text {
                     size: content.len(),
                     starts_line: std::mem::take(&mut starts_line),
                     keeps_spaces: preformatted > 0,
+                    added,
                 });
                 text.raw.push_str(content);
                 size_16 += content.encode_utf16().count();
@@ -173,6 +183,22 @@ impl Text {
             steps.extend(node.children.iter().rev().map(|&child| Step::Enter(child)));
         }
         text
+    }
+
+    /// Leaves the text of the document as in the book.
+    pub fn remove_hyphens(&mut self, document: &mut BaseDocument) {
+        let mut mutator = document.mutate();
+        for part in &mut self.parts {
+            if !std::mem::take(&mut part.added).is_empty() {
+                mutator.set_node_text(part.node, &self.raw[part.range()]);
+            }
+        }
+    }
+
+    pub fn set_hyphens(&mut self, mut hyphens: HashMap<NodeId, Added>) {
+        for part in &mut self.parts {
+            part.added = hyphens.remove(&part.node).unwrap_or_default();
+        }
     }
 
     /// Prepares the text as it is read. `lines` says what is hidden.
@@ -346,14 +372,17 @@ impl Lines {
             if let Some(text) = text_of(node) {
                 let offset = text.content_box_subpixel_offset;
                 of_nodes.insert(place.node, lines.blocks.len());
+                let left = place.left + layout.border.left + layout.padding.left + offset.x;
+                let top = place.top
+                    + layout.border.top
+                    + layout.padding.top
+                    + text.block_offset
+                    + offset.y;
+                Hyphen::find(document, text, (left, top), &mut lines.hyphens);
                 lines.blocks.push(Block {
                     node: place.node,
-                    left: place.left + layout.border.left + layout.padding.left + offset.x,
-                    top: place.top
-                        + layout.border.top
-                        + layout.padding.top
-                        + text.block_offset
-                        + offset.y,
+                    left,
+                    top,
                     bounds,
                 });
             }
@@ -437,6 +466,7 @@ impl Lines {
             };
             let place = |at: usize| {
                 let inside = at.clamp(part.start, part.start + part.size) - part.start;
+                let inside = part.added.to_new(inside);
                 lines.offset_map.layout_offset(part.node.as_u64(), inside)
             };
             let (Some(start), Some(end)) = (place(range.start), place(range.end)) else {
@@ -697,7 +727,8 @@ impl Text {
         let place = |affinity| {
             let (node, inside) = lines.offset_map.source_position(at, affinity)?;
             let part = *self.by_node.get(&NodeId::from_u64(node))?;
-            Some(self.parts[part].start + inside)
+            let part = &self.parts[part];
+            Some(part.start + part.added.to_old(inside))
         };
         let other = match affinity {
             Affinity::Upstream => Affinity::Downstream,

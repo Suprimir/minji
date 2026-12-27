@@ -5,6 +5,7 @@
 mod chapter;
 mod css;
 mod drawing;
+mod hyphens;
 mod initials;
 mod limits;
 mod package;
@@ -304,7 +305,8 @@ impl<R: Read + Seek> Epub<R> {
             Design::Free
         };
         let bytes = self.read(&path, limits::MAX_CHAPTER)?;
-        EpubChapter::new(&path, &bytes, design, layout, |file| {
+        let language = self.info.language.clone();
+        EpubChapter::new(&path, &bytes, design, language.as_deref(), layout, |file| {
             self.read(file, MAX_FILE)
         })
     }

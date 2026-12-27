@@ -237,7 +237,18 @@ Each phase is one pull request and ends with results to review.
      - Of 4000 more damaged books, none crashed or took 30 seconds. Masks inside of
        masks can still take 37 seconds to be refused.
      - Two pages side by side are left to the program that shows them.
-   - **Still to do:** vertical Japanese, ruby, hyphens and MathML.
+   - **Hyphens.** Done, in `src/epub/hyphens.rs`, with the patterns of `hypher`. Words
+     are cut where the book asks for it, or in all the text if the reader does, which
+     Hanni does not offer today. The hyphen goes just outside of the margin, so the
+     letters stay aligned. The text and its saved places do not change.
+     - None of the books measured asks for it in its paragraphs, so what matters is the
+       choice of the reader. With it, Don Quixote takes 2565 narrow pages, not 2636.
+     - Dutch, Russian, Swedish, Greek, Turkish, Ukrainian, Catalan and others are left
+       out: the license of their patterns, LPPL, does not go with the GPL. Hungarian is
+       left out too, by the version of its license and its size.
+     - A style sheet with a quote that was not closed could still take forever. It now
+       counts as what it is.
+   - **Still to do:** ruby, vertical Japanese and MathML.
 7. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
    PDF there, so it does not disappear with this step alone.
 

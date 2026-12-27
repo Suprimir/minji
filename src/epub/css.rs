@@ -30,7 +30,8 @@ pub(super) fn cost(css: &str) -> (usize, usize) {
     let mut start = 0;
     for (at, byte) in css.bytes().enumerate() {
         match (quote, byte) {
-            (Some(open), _) if open == byte => quote = None,
+            // A line break ends a text that was not closed.
+            (Some(open), _) if open == byte || byte == b'\n' => quote = None,
             (Some(_), _) => {}
             (None, b'"' | b'\'') => quote = Some(byte),
             (None, b'{') => {
@@ -104,7 +105,8 @@ fn block(css: &str) -> (&str, &str) {
     let mut quote = None;
     for (at, byte) in css.bytes().enumerate() {
         match (quote, byte) {
-            (Some(open), _) if open == byte => quote = None,
+            // A line break ends a text that was not closed.
+            (Some(open), _) if open == byte || byte == b'\n' => quote = None,
             (Some(_), _) => {}
             (None, b'"' | b'\'') => quote = Some(byte),
             (None, b'{') => depth += 1,
@@ -128,5 +130,6 @@ mod tests {
         );
         assert_eq!(cost("a,b{ c,d,e{ x:'{'; f,g{}} } h{}"), (12, 0));
         assert_eq!(cost(&"a,b{".repeat(500)).0, usize::MAX);
+        assert_eq!(cost("x{y:'z\n} a,b{ c,d{").0, 4);
     }
 }

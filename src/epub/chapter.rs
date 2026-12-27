@@ -22,6 +22,7 @@ use blitz_traits::{
 };
 
 use super::{
+    hyphens::{self, Wishes},
     initials, limits, package,
     pages::{self, Breaks, Page},
     text::{Lines, Text},
@@ -82,6 +83,9 @@ pub struct ReaderStyle {
     pub line_height: f32,
     /// Extra space between letters, as times their size.
     pub letter_spacing: f32,
+    /// Cuts words at the end of the lines, in the languages that Minji knows how to. Without
+    /// it, only where the book asks for it.
+    pub hyphens: bool,
     /// Red, green and blue.
     pub paper: [u8; 3],
     pub ink: [u8; 3],
@@ -112,6 +116,7 @@ impl Default for ReaderStyle {
             sans_serif: false,
             line_height: 1.5,
             letter_spacing: 0.0,
+            hyphens: false,
             paper: [255, 255, 255],
             ink: [0, 0, 0],
         }
@@ -217,6 +222,7 @@ pub struct EpubChapter {
     style: NodeId,
     /// The rules for the first letters, which do not change.
     initials: String,
+    wishes: Wishes,
     breaks: HashMap<NodeId, Breaks>,
     pages: Vec<Page>,
     text: Text,
@@ -269,17 +275,19 @@ impl EpubChapter {
         path: &str,
         bytes: &[u8],
         design: Design,
+        language: Option<&str>,
         layout: &EpubLayout,
         read: impl FnMut(&str) -> Result<Vec<u8>, Error>,
     ) -> Result<Self, Error> {
         layout.check()?;
-        guard(|| Self::load(path, bytes, design, layout, read))
+        guard(|| Self::load(path, bytes, design, language, layout, read))
     }
 
     fn load(
         path: &str,
         bytes: &[u8],
         design: Design,
+        language: Option<&str>,
         layout: &EpubLayout,
         mut read: impl FnMut(&str) -> Result<Vec<u8>, Error>,
     ) -> Result<Self, Error> {
@@ -330,6 +338,7 @@ impl EpubChapter {
             page,
             style,
             initials: String::new(),
+            wishes: Wishes::default(),
             breaks: HashMap::new(),
             pages: Vec::new(),
             text: Text::default(),
@@ -338,6 +347,7 @@ impl EpubChapter {
         };
         let (mut files, mut size, mut pixels) = (0, 0, 0);
         let mut is_placed = false;
+        let mut hyphens = HashMap::new();
         for _ in 0..MAX_ROUNDS {
             chapter.document.handle_messages();
             let mut waiting = requests.take();
@@ -349,6 +359,9 @@ impl EpubChapter {
                     if styles.iter().any(|style| style.contains(":first-letter")) {
                         chapter.initials = initials::separate(&mut chapter.document, &styles);
                     }
+                    chapter.wishes = Wishes::read(&chapter.document, &styles, language);
+                    let by_default = chapter.wants_hyphens();
+                    hyphens = hyphens::add(&mut chapter.document, &chapter.wishes, by_default);
                     chapter.breaks = pages::find_breaks(&chapter.document, &styles);
                     chapter.arrange();
                     is_placed = true;
@@ -388,7 +401,7 @@ impl EpubChapter {
                 }
             }
         }
-        chapter.text = Text::read(&chapter.document, chapter.style);
+        chapter.text = Text::read(&chapter.document, chapter.style, hyphens);
         chapter.cut()?;
         chapter.text.show(&chapter.lines);
         Ok(chapter)
@@ -410,6 +423,14 @@ impl EpubChapter {
         }
         self.document.upsert_stylesheet_for_node(self.style);
         self.document.resolve_at_time_origin();
+    }
+
+    /// Whether the reader does.
+    fn wants_hyphens(&self) -> bool {
+        match &self.layout.style {
+            EpubStyle::Book { .. } => false,
+            EpubStyle::Reader(style) => style.hyphens && !self.is_fixed(),
+        }
     }
 
     fn fit(&self) -> Fit {
@@ -486,8 +507,15 @@ impl EpubChapter {
     /// Places the same chapter again, which takes much less than opening it.
     pub fn set_layout(&mut self, layout: &EpubLayout) -> Result<(), Error> {
         layout.check()?;
+        let had_hyphens = self.wants_hyphens();
         self.layout = layout.clone();
         guard(|| {
+            if self.wants_hyphens() != had_hyphens {
+                self.text.remove_hyphens(&mut self.document);
+                let by_default = self.wants_hyphens();
+                let hyphens = hyphens::add(&mut self.document, &self.wishes, by_default);
+                self.text.set_hyphens(hyphens);
+            }
             self.arrange();
             self.cut()
         })
@@ -721,6 +749,7 @@ impl EpubChapter {
             self.layout.paper()
         };
         let scale = self.scale();
+        let hyphens = &self.lines.hyphens;
         let mut rgba = guard(|| {
             let document: &mut BaseDocument = &mut self.document;
             document.set_viewport_scroll(blitz_dom::Point {
@@ -740,6 +769,11 @@ impl EpubChapter {
                         anyrender::AntiAliasing::default(),
                     );
                     blitz_paint::paint_scene(scene, document, 1.0, width, height, 0, 0);
+                    let bottom = top + height as f32;
+                    let hyphens = hyphens.iter();
+                    for hyphen in hyphens.filter(|hyphen| hyphen.is_between(top, bottom)) {
+                        hyphen.draw(scene, top);
+                    }
                 },
                 width,
                 height,
