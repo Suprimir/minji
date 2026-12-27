@@ -34,7 +34,7 @@ and Kindle support stay in Hanni.
    they lose those instructions.
 2. **PDF.** Done, except replacing the helper of Hanni. See [below](#pdf).
 3. **EPUB.** The CSS that books really use, not a whole browser. This is the
-   largest step.
+   largest step. See [below](#epub).
 4. **CBR.** Last. It depends on finding a RAR reader whose license fits.
 
 The program also saves a page as an image, to test and compare results, and
@@ -132,6 +132,60 @@ Known risks:
   the page before replacing anything.
 - **Fonts that are not embedded.** The result depends on the replacement; the
   trial decides if those inside hayro are enough.
+
+## EPUB
+
+Hanni shows EPUB with Qt WebEngine, which is Chromium. Minji needs four parts:
+opening the book, applying its CSS, placing everything, and cutting it in pages.
+
+**What books use.** Counted in 35 books: 33 public ones and 2 recent novels.
+Almost all is margins, fonts, alignment, colors and borders. About a third use
+`float`, half use tables, one uses `flex` or `grid`, and
+one has MathML.
+
+**Trial.** The largest chapter of 19 books, 800 pixels wide, against the engine
+that Hanni uses today.
+
+- [Blitz](https://github.com/DioxusLabs/blitz) 0.3 beta, MIT OR Apache-2.0, uses the
+  CSS engine of Firefox. In 16 chapters at least 90% of the line breaks compared
+  were those of Chromium, and in 14 of them all were. The other three are Arabic,
+  where the comparison was not reliable, vertical Japanese, and a book with a fixed
+  design whose words could not be compared.
+- Opening a chapter took 147 ms (median), some 40 ms more to paint it, and 48 MB.
+  The present helper takes 1.7 seconds, with starting and reading the book
+  included, and 390 MB.
+- Blitz does not cut in pages. Cutting between lines, outside of it, gave as many
+  pages as Chromium in 11 of 15 chapters and one less in the others.
+- It lacks `::first-letter`, used for large initials, `hyphens`, page breaks,
+  MathML and correct ruby.
+- Of 19 hostile files, 14 were drawn and 5 ended by time, memory or a stack
+  overflow, which cannot be caught. The separate process stays necessary.
+- Rito does nearly the same, but AGPL-3.0 does not fit. chapbook fits, but one
+  person makes it and it lays out a smaller part of CSS.
+
+**Decision: use Blitz behind our own types, and do the pages ourselves.** Our own
+layout would take far longer to match these results. The costs: it is a beta, so
+its version is fixed; it adds about 290 crates and 20 MB to the program; and those
+crates have `unsafe` code, though ours still has none.
+
+Each phase is one pull request and ends with results to review.
+
+1. **Opening.** The package, order of reading, contents, cover, title, author,
+   links between chapters, and hidden (obfuscated) fonts. EPUB 2 and 3. Limits as
+   in comics.
+2. **Drawing a chapter.** Blitz inside, with only the files of the book: never the
+   network nor other files. Large initials. Size of letter, font, margins and
+   colors that the reader chooses.
+3. **Pages.** Cutting between lines, forced breaks, no lonely lines, pictures that
+   fit, and also continuous reading.
+4. **Text.** Search, selection, highlights and links. Positions count the letters of
+   the chapter as Hanni does today, so saved highlights and places stay valid.
+5. **Resistance.** Limits of depth, size and number of elements before Blitz, and
+   thousands of damaged files.
+6. **What is left.** Vertical Japanese, ruby, hyphens, MathML and books with a fixed
+   design, in the order that matters most to readers.
+7. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
+   PDF there, so it does not disappear with this step alone.
 
 ## Hanni
 
