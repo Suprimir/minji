@@ -111,14 +111,25 @@ Each phase is one pull request and ends with results to review.
    - Files made to attack still find other ways, such as a color function with
      thousands of steps. The separate process stays necessary.
 6. **Hanni.** Replace its Poppler helper, in Hanni and with its own review.
+   Tried with a prototype that speaks the protocol of that helper: Hanni does not
+   notice the change, its tests pass, and Minji needs no new functions.
+   - Turning to a page takes between a third and three quarters of the time in
+     seven of eight files, and the same in the other. Memory is lower in seven.
+     Reading all the text is faster in some files and slower in others.
+   - Highlights: about two of three positions would move. Looking for the text of
+     the highlight finds 98% of the words of a paragraph, but the wrong copy of one
+     in eight single words. The place on the page keeps practically all.
+   - So Hanni first saves the place of each highlight, with Poppler still there,
+     then changes the helper, and then removes Poppler.
+   - Only tried on Linux. Windows and macOS need their own memory limit.
 
 Known risks:
 
 - **Time and memory.** A library cannot stop itself safely. Hanni must keep
   drawing PDF in a separate process with a time and memory limit, as it does now.
 - **Saved highlights.** Hanni stores them as positions in the text that Poppler
-  gives. Different words or order would move them, so phase 3 compares both, and
-  phase 6 needs a way to convert them before replacing anything.
+  gives. Different words or order would move them. Phase 6 saves their place on
+  the page before replacing anything.
 - **Fonts that are not embedded.** The result depends on the replacement; the
   trial decides if those inside hayro are enough.
 
