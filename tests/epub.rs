@@ -1,0 +1,236 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Every book here is made by the test itself.
+
+use std::io::{Cursor, Write};
+
+use minji::{Epub, EpubPlace, EpubTarget, Error};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+type Book = Epub<Cursor<Vec<u8>>>;
+
+fn open(files: &[(&str, &[u8])]) -> Result<Book, Error> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in files {
+        zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    Epub::new(Cursor::new(zip.finish().unwrap().into_inner()))
+}
+
+const CONTAINER: (&str, &[u8]) = (
+    "META-INF/container.xml",
+    b"<container><rootfiles><rootfile full-path='OPS/book.opf'/></rootfiles></container>",
+);
+const PAGE: &[u8] = b"<html><body><p>Text</p></body></html>";
+
+/// A picture of one color.
+fn png(red: u8) -> Vec<u8> {
+    let mut bytes = Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(2, 3, image::Rgb([red, 0, 0]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+/// A chapter and a part of it.
+type Goes = Option<(usize, Option<String>)>;
+
+fn place(chapter: usize, part: Option<&str>) -> Goes {
+    Some((chapter, part.map(str::to_owned)))
+}
+
+fn headings(book: &Book) -> Vec<(&str, usize, Goes)> {
+    let place = |place: &EpubPlace| (place.chapter, place.part.clone());
+    book.contents()
+        .iter()
+        .map(|heading| {
+            let place = heading.place.as_ref().map(place);
+            (heading.title.as_str(), heading.level, place)
+        })
+        .collect()
+}
+
+#[test]
+fn opens_an_epub_3() {
+    let package = "<package version='3.0' unique-identifier='id'><metadata>
+        <dc:title id='t1'>A subtitle</dc:title><dc:title id='t2'>The  &amp; title</dc:title>
+        <meta refines='#t2' property='title-type'>main</meta>
+        <dc:creator id='c1'>Ana</dc:creator><dc:creator id='c2'>Luis</dc:creator>
+        <dc:creator id='c3'>Eva</dc:creator>
+        <meta refines='#c2' property='role'>ill</meta>
+        <meta refines='#c3' property='role'>aut</meta>
+        <dc:language>es</dc:language></metadata>
+        <manifest>
+        <item id='n' href='nav.xhtml' properties='nav'/>
+        <item id='a' href='text/one%201.xhtml'/><item id='b' href='Text/Two.xhtml'/>
+        <item id='gone' href='gone.xhtml'/><item id='c' href='notes.xhtml'/>
+        <item id='p' href='img/cover.png' properties='svg cover-image'/>
+        </manifest>
+        <spine page-progression-direction='rtl'><itemref idref='a'/><itemref idref='gone'/>
+        <itemref idref='nothing'/><itemref idref='b'/><itemref idref='c' linear='no'/></spine>
+        </package>";
+    let navigation = "<html><body><nav epub:type='landmarks'><ol><li><a href='x'>No</a></li></ol>
+        </nav><nav epub:type='toc'><h1>Contents</h1><ol>
+        <li><a href='text/one%201.xhtml'>One&nbsp;<i>1</i></a><ol>
+          <li><a href='text/two.xhtml#s%31'>Inside</a></li></ol></li>
+        <li><span>Only a title</span><ol><li><a href='gone.xhtml'>Gone</a></li></ol></li>
+        <li><a href='notes.xhtml'><img src='x' alt='A picture'/></a></li>
+        </ol></nav></body></html>";
+    let mut book = open(&[
+        ("mimetype", b"application/epub+zip"),
+        CONTAINER,
+        ("OPS/book.opf", package.as_bytes()),
+        ("OPS/nav.xhtml", navigation.as_bytes()),
+        ("OPS/text/one 1.xhtml", PAGE),
+        ("OPS/text/two.xhtml", PAGE),
+        ("OPS/notes.xhtml", PAGE),
+        ("OPS/img/cover.png", &png(9)),
+    ])
+    .unwrap();
+    let info = book.info();
+    assert_eq!(info.title.as_deref(), Some("The & title"));
+    assert_eq!(info.author.as_deref(), Some("Ana, Eva"));
+    assert_eq!(info.language.as_deref(), Some("es"));
+    assert!(info.right_to_left && !info.fixed_layout);
+
+    assert_eq!(book.chapter_count(), 3);
+    assert_eq!(book.chapter_name(1), Some("OPS/Text/Two.xhtml"));
+    assert_eq!(book.chapter_name(3), None);
+    let main: Vec<_> = (0..4).map(|at| book.is_main_chapter(at)).collect();
+    assert_eq!(main, [true, true, false, false]);
+    assert_eq!(
+        headings(&book),
+        [
+            ("One 1", 0, place(0, None)),
+            ("Inside", 1, place(1, Some("s1"))),
+            ("Only a title", 0, None),
+            ("Gone", 1, None),
+            ("A picture", 0, place(2, None)),
+        ]
+    );
+    let cover = book.cover().unwrap().unwrap();
+    assert_eq!((cover.width(), cover.height()), (2, 3));
+
+    let link = |chapter, reference| match book.link(chapter, reference) {
+        Some(EpubTarget::Place(place)) => format!("{} {:?}", place.chapter, place.part),
+        Some(EpubTarget::Address(address)) => address,
+        _ => "nothing".to_owned(),
+    };
+    assert_eq!(link(0, "two.xhtml#x"), "1 Some(\"x\")");
+    assert_eq!(link(2, "#x"), "2 Some(\"x\")");
+    assert_eq!(link(2, "https://example.com/a"), "https://example.com/a");
+    for other in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "img/cover.png",
+        "../../x",
+    ] {
+        assert_eq!(link(2, other), "nothing");
+    }
+    assert_eq!(link(9, "#x"), "nothing");
+}
+
+#[test]
+fn opens_an_epub_2() {
+    let package = b"<opf:package xmlns:opf='x'><opf:metadata><dc-metadata>
+        <dc:title>Old</dc:title><dc:creator opf:role='trl'>Translator</dc:creator>
+        </dc-metadata><opf:meta name='cover' content='pic'/></opf:metadata><opf:manifest>
+        <opf:item id='pic' href='c.png'/><opf:item id='a' href='a.html'/>
+        <opf:item id='toc' href='toc.ncx' media-type='application/x-dtbncx+xml'/>
+        </opf:manifest><opf:spine toc='toc'><opf:itemref idref='a'/></opf:spine></opf:package>";
+    let ncx = b"<ncx><navMap><navPoint><navLabel><text>Part</text></navLabel>
+        <content src='a.html'/><navPoint><navLabel><text>Chapter</text></navLabel>
+        <content src='a.html#c'/></navPoint></navPoint></navMap></ncx>";
+    let mut book = open(&[
+        // Without the file that says where the package is.
+        ("content.opf", package),
+        ("toc.ncx", ncx),
+        ("a.html", PAGE),
+        ("c.png", &png(1)),
+    ])
+    .unwrap();
+    assert_eq!(book.info().title.as_deref(), Some("Old"));
+    // Better than nobody.
+    assert_eq!(book.info().author.as_deref(), Some("Translator"));
+    assert_eq!(
+        headings(&book),
+        [
+            ("Part", 0, place(0, None)),
+            ("Chapter", 1, place(0, Some("c")))
+        ]
+    );
+    assert_eq!(book.cover().unwrap().unwrap().width(), 2);
+}
+
+/// A book with one chapter, and the cover that `cover` declares.
+fn with_cover(metadata: &str, chapter: &[u8], guide: &str) -> Book {
+    let package = format!(
+        "<package><metadata>{metadata}</metadata><manifest><item id='a' href='a.xhtml'/>
+         </manifest><spine><itemref idref='a'/></spine>{guide}</package>"
+    );
+    open(&[
+        CONTAINER,
+        ("OPS/book.opf", package.as_bytes()),
+        ("OPS/a.xhtml", chapter),
+        (
+            "OPS/c.xhtml",
+            b"<html><head><title>Cover</title></head><body><svg>\
+            <image xlink:href='c.png'/></svg></body></html>",
+        ),
+        ("OPS/c.png", &png(1)),
+        ("OPS/broken.png", b"no"),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn finds_the_cover_in_other_places() {
+    let found = |mut book: Book| book.cover().unwrap().is_some();
+    let guide = "<guide><reference type='cover' href='c.xhtml'/></guide>";
+    let broken = "<meta name='cover' content='broken.png'/>";
+    assert!(found(with_cover("", PAGE, guide)));
+    assert!(found(with_cover(broken, PAGE, guide)));
+    assert!(found(with_cover(
+        "<meta name='cover' content='c.png'/>",
+        PAGE,
+        ""
+    )));
+    let only_picture = b"<html><body><div><img src='c.png'/></div></body></html>";
+    assert!(found(with_cover("", only_picture, "")));
+    assert!(!found(with_cover("", PAGE, "")));
+    let with_text = b"<html><body><img src='c.png'/>Text</body></html>";
+    assert!(!found(with_cover("", with_text, "")));
+    assert!(with_cover(broken, PAGE, "").cover().is_err());
+}
+
+#[test]
+fn rejects_what_it_cannot_read() {
+    let package: &[u8] = b"<package><manifest><item id='a' href='a.xhtml'/></manifest>
+        <spine><itemref idref='a'/></spine></package>";
+    let locked = |algorithm: &str, file: &str| {
+        let encryption = format!(
+            "<encryption><enc:EncryptedData><enc:EncryptionMethod Algorithm='{algorithm}'/>
+             <enc:CipherData><enc:CipherReference URI='{file}'/></enc:CipherData>
+             </enc:EncryptedData></encryption>"
+        );
+        open(&[
+            CONTAINER,
+            ("OPS/book.opf", package),
+            ("OPS/a.xhtml", PAGE),
+            ("META-INF/encryption.xml", encryption.as_bytes()),
+        ])
+    };
+    let drm = "http://www.w3.org/2001/04/xmlenc#aes128-cbc";
+    assert!(matches!(locked(drm, "OPS/a.xhtml"), Err(Error::Encrypted)));
+    // Hidden fonts are not DRM.
+    let font = "http://www.idpf.org/2008/embedding";
+    assert!(locked(font, "OPS/font.otf").is_ok());
+
+    let missing = open(&[CONTAINER, ("OPS/book.opf", package)]);
+    assert!(matches!(missing, Err(Error::NoPages)));
+    assert!(matches!(open(&[("a.txt", b"x")]), Err(Error::Damaged(_))));
+    assert!(Epub::new(Cursor::new(b"PK\x03\x04".to_vec())).is_err());
+}

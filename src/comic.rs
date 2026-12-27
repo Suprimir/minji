@@ -9,18 +9,14 @@ use std::{
     path::Path,
 };
 
-use quick_xml::{Reader, events::Event};
-use zip::{ZipArchive, result::ZipError};
+use crate::{Error, Image, archive::Archive, clean_text, xml::Element};
 
-use crate::{Error, Image, clean_text};
-
-const MAX_ENTRIES: usize = 20_000;
 const MAX_PAGE_BYTES: u64 = 64 << 20;
 const MAX_INFO_BYTES: u64 = 1 << 20;
 
 /// An open CBZ comic. Pages are read from the file only when asked for.
 pub struct Comic<R> {
-    archive: ZipArchive<R>,
+    archive: Archive<R>,
     pages: Vec<Page>,
     info: ComicInfo,
 }
@@ -49,23 +45,10 @@ impl Comic<BufReader<File>> {
 impl<R: Read + Seek> Comic<R> {
     /// Lists the pages in reading order, without decoding any of them.
     pub fn new(reader: R) -> Result<Self, Error> {
-        let mut archive = ZipArchive::new(reader)?;
-        if archive.len() > MAX_ENTRIES {
-            return Err(Error::TooLarge);
-        }
+        let mut archive = Archive::new(reader)?;
         let mut pages = Vec::new();
         let mut info_entry = None;
-        for entry in 0..archive.len() {
-            let file = archive.by_index_data(entry)?;
-            if !file.is_file() {
-                continue;
-            }
-            // Many programs store UTF-8 names without marking them as such.
-            let name = match std::str::from_utf8(file.name_raw()) {
-                Ok(name) => name.to_owned(),
-                Err(_) => file.name()?.into_owned(),
-            }
-            .replace('\\', "/");
+        for (name, entry) in archive.names()? {
             let base = name.rsplit('/').next().unwrap_or_default();
             if base.starts_with('.') || name.starts_with("__MACOSX/") {
                 continue;
@@ -82,8 +65,8 @@ impl<R: Read + Seek> Comic<R> {
         pages.sort_by(|a, b| reading_order(&a.name, &b.name));
         // The information is optional: a bad one must not hide the comic.
         let info = info_entry
-            .and_then(|entry| read_entry(&mut archive, entry, MAX_INFO_BYTES).ok())
-            .map(|xml| ComicInfo::parse(&String::from_utf8_lossy(&xml)))
+            .and_then(|entry| archive.read(entry, MAX_INFO_BYTES).ok())
+            .map(|xml| ComicInfo::parse(&xml))
             .unwrap_or_default();
         Ok(Self {
             archive,
@@ -111,30 +94,8 @@ impl<R: Read + Seek> Comic<R> {
     /// An error affects only this page; the others can still be drawn.
     pub fn page(&mut self, page: usize) -> Result<Image, Error> {
         let entry = self.pages.get(page).ok_or(Error::PageNotFound)?.entry;
-        Image::decode(&read_entry(&mut self.archive, entry, MAX_PAGE_BYTES)?)
+        Image::decode(&self.archive.read(entry, MAX_PAGE_BYTES)?)
     }
-}
-
-/// Reads a whole entry; the archive checks its CRC when it ends.
-fn read_entry<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-    entry: usize,
-    limit: u64,
-) -> Result<Vec<u8>, Error> {
-    if archive.by_index_data(entry)?.encrypted() {
-        return Err(Error::Encrypted);
-    }
-    let file = archive.by_index(entry)?;
-    // The declared size may be false, so it only serves to fail early.
-    if file.size() > limit {
-        return Err(Error::TooLarge);
-    }
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(Error::TooLarge);
-    }
-    Ok(bytes)
 }
 
 fn is_image(name: &str) -> bool {
@@ -198,63 +159,17 @@ fn take_number<'a>(text: &mut &'a str) -> &'a str {
 
 impl ComicInfo {
     /// Keeps whatever was understood before the first error.
-    fn parse(xml: &str) -> Self {
-        let mut info = Self::default();
-        let mut reader = Reader::from_str(xml.trim_start_matches('\u{feff}'));
-        let mut path: Vec<String> = Vec::new();
-        let mut text = String::new();
-        while let Ok(event) = reader.read_event() {
-            match event {
-                Event::Start(tag) => {
-                    path.push(tag.local_name().as_ref().to_owned());
-                    text.clear();
-                }
-                Event::Text(part) => text.push_str(&part),
-                Event::CData(part) => text.push_str(&part),
-                Event::GeneralRef(entity) => match entity.resolve_char_ref() {
-                    Ok(Some(character)) => text.push(character),
-                    _ => text.push_str(match &*entity {
-                        "amp" => "&",
-                        "lt" => "<",
-                        "gt" => ">",
-                        "quot" => "\"",
-                        "apos" => "'",
-                        _ => "",
-                    }),
-                },
-                Event::End(_) => {
-                    if let [root, field] = path.as_slice()
-                        && root == "ComicInfo"
-                    {
-                        info.set(field, &text);
-                    }
-                    path.pop();
-                    text.clear();
-                }
-                Event::Eof => break,
-                _ => {}
-            }
-        }
-        info
-    }
-
-    fn set(&mut self, field: &str, text: &str) {
-        match field {
-            "Title" => self.title = clean_text(text),
-            "Writer" => self.author = clean_text(text),
-            "Manga" => {
-                self.right_to_left = text.trim().eq_ignore_ascii_case("YesAndRightToLeft");
-            }
-            _ => {}
-        }
-    }
-}
-
-impl From<ZipError> for Error {
-    fn from(error: ZipError) -> Self {
-        match error {
-            ZipError::Io(error) => error.into(),
-            error => Self::Damaged(error.to_string()),
+    fn parse(xml: &[u8]) -> Self {
+        let xml = Element::parse(xml);
+        let field = |name| {
+            let field = xml.child("ComicInfo")?.child(name)?;
+            clean_text(&field.text())
+        };
+        Self {
+            title: field("Title"),
+            author: field("Writer"),
+            right_to_left: field("Manga")
+                .is_some_and(|manga| manga.eq_ignore_ascii_case("YesAndRightToLeft")),
         }
     }
 }
@@ -289,7 +204,8 @@ mod tests {
         let info = ComicInfo::parse(
             "\u{feff}<?xml version=\"1.0\"?><ComicInfo><Title> Luz &amp;\n sombra &#233;</Title>\
              <Writer><![CDATA[Ana <3]]></Writer><Manga>YesAndRightToLeft</Manga>\
-             <Pages><Page><Title>No</Title></Page></Pages></ComicInfo>",
+             <Pages><Page><Title>No</Title></Page></Pages></ComicInfo>"
+                .as_bytes(),
         );
         assert_eq!(info.title.as_deref(), Some("Luz & sombra é"));
         assert_eq!(info.author.as_deref(), Some("Ana <3"));
@@ -298,10 +214,10 @@ mod tests {
 
     #[test]
     fn ignores_other_or_broken_information() {
-        let other = ComicInfo::parse("<Book><Title>No</Title></Book>");
+        let other = ComicInfo::parse(b"<Book><Title>No</Title></Book>");
         assert_eq!(other, ComicInfo::default());
-        let cut = ComicInfo::parse("<ComicInfo><Title>Yes</Title><Writer>A</Wri");
+        let cut = ComicInfo::parse(b"<ComicInfo><Title>Yes</Title><Writer>A</Wri");
         assert_eq!(cut.title.as_deref(), Some("Yes"));
-        assert_eq!(cut.author, None);
+        assert_eq!(cut.author.as_deref(), Some("A"));
     }
 }

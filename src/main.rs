@@ -14,7 +14,7 @@ use std::{
     process::ExitCode,
 };
 
-use minji::{Comic, Format, Pdf, Target};
+use minji::{Comic, Epub, Format, Image, Pdf, Target};
 
 /// Pixels for each point of a PDF page: 144 for each inch.
 const PDF_SCALE: f32 = 2.0;
@@ -22,9 +22,10 @@ const PDF_SCALE: f32 = 2.0;
 const USAGE: &str = "Usage:
   minji FILE                  show what the file is
   minji FILE PAGE OUTPUT.png  save a page as a new image
+  minji FILE --cover OUTPUT.png  save the cover of an EPUB as a new image
   minji FILE --text PAGE      show the text of a PDF page
   minji FILE --find WORDS     search in a PDF
-  minji FILE --contents       show the contents of a PDF
+  minji FILE --contents       show the contents of a PDF or an EPUB
   minji FILE --links PAGE     show where the links of a PDF page go";
 
 fn main() -> ExitCode {
@@ -32,6 +33,7 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         [file] => describe(file.as_ref()),
         [file, option] if option == "--contents" => show_contents(file.as_ref()),
+        [file, option, output] if option == "--cover" => save_cover(file.as_ref(), output.as_ref()),
         [file, option, page] if option == "--links" => {
             page_number(page).and_then(|page| show_links(file.as_ref(), page))
         }
@@ -68,7 +70,12 @@ fn page_number(text: &OsStr) -> Result<usize, Box<dyn Error>> {
 fn detect(path: &Path) -> Result<Format, Box<dyn Error>> {
     let mut head = Vec::new();
     File::open(path)?.take(1024).read_to_end(&mut head)?;
-    Format::detect(&head).ok_or_else(|| "this type of file is not supported".into())
+    let format = Format::detect(&head).ok_or("this type of file is not supported")?;
+    // Some books do not start with the mark that says what they are.
+    if format == Format::Zip && Epub::open(path).is_ok() {
+        return Ok(Format::Epub);
+    }
+    Ok(format)
 }
 
 fn describe(path: &Path) -> Result<(), Box<dyn Error>> {
@@ -77,6 +84,7 @@ fn describe(path: &Path) -> Result<(), Box<dyn Error>> {
     match format {
         Format::Zip => describe_comic(&Comic::open(path)?),
         Format::Pdf => describe_pdf(&Pdf::open(path)?),
+        Format::Epub => describe_epub(&Epub::open(path)?),
         _ => {}
     }
     Ok(())
@@ -100,6 +108,30 @@ fn describe_pdf(pdf: &Pdf) {
     println!("Pages:  {}", pdf.page_count());
 }
 
+fn describe_epub<R: Read + Seek>(book: &Epub<R>) {
+    let info = book.info();
+    describe_book(&info.title, &info.author);
+    if let Some(language) = &info.language {
+        println!("Language: {language}");
+    }
+    if info.right_to_left {
+        println!("Reads from right to left");
+    }
+    if info.fixed_layout {
+        println!("Pages with a fixed design");
+    }
+    println!("Chapters: {}", book.chapter_count());
+    for chapter in 0..book.chapter_count() {
+        let apart = if book.is_main_chapter(chapter) {
+            ""
+        } else {
+            "  (apart)"
+        };
+        let name = book.chapter_name(chapter).unwrap_or("?");
+        println!("{:>5}  {name}{apart}", chapter + 1);
+    }
+}
+
 fn describe_book(title: &Option<String>, author: &Option<String>) {
     if let Some(title) = title {
         println!("Title:  {title}");
@@ -111,7 +143,7 @@ fn describe_book(title: &Option<String>, author: &Option<String>) {
 
 fn open_pdf(path: &Path) -> Result<Pdf, Box<dyn Error>> {
     if detect(path)? != Format::Pdf {
-        return Err("this only works with PDF documents for now".into());
+        return Err("this does not work with this type of file for now".into());
     }
     Ok(Pdf::open(path)?)
 }
@@ -122,6 +154,24 @@ fn show_text(path: &Path, page: usize) -> Result<(), Box<dyn Error>> {
 }
 
 fn show_contents(path: &Path) -> Result<(), Box<dyn Error>> {
+    if detect(path)? == Format::Epub {
+        for heading in Epub::open(path)?.contents() {
+            let (chapter, part) = match &heading.place {
+                Some(place) => (
+                    (place.chapter + 1).to_string(),
+                    place.part.as_ref().map(|part| format!("  #{part}")),
+                ),
+                None => ("-".to_owned(), None),
+            };
+            let space = "  ".repeat(heading.level);
+            println!(
+                "{chapter:>5}  {space}{}{}",
+                heading.title,
+                part.unwrap_or_default()
+            );
+        }
+        return Ok(());
+    }
     for heading in open_pdf(path)?.contents()? {
         let page = heading
             .place
@@ -184,10 +234,25 @@ fn save_page(path: &Path, page: usize, output: &Path) -> Result<(), Box<dyn Erro
         Format::Pdf => Pdf::open(path)?.page(page - 1, PDF_SCALE)?,
         _ => return Err("only PDF documents and CBZ comics can be drawn for now".into()),
     };
-    // A new file every time, so that a mistake cannot overwrite a book.
+    save(&image, output)?;
+    println!("Page {page}: {}x{}", image.width(), image.height());
+    Ok(())
+}
+
+fn save_cover(path: &Path, output: &Path) -> Result<(), Box<dyn Error>> {
+    if detect(path)? != Format::Epub {
+        return Err("this only works with EPUB books; use PAGE 1 for the others".into());
+    }
+    let image = Epub::open(path)?.cover()?.ok_or("the book has no cover")?;
+    save(&image, output)?;
+    println!("Cover: {}x{}", image.width(), image.height());
+    Ok(())
+}
+
+/// Makes a new file every time, so that a mistake cannot overwrite a book.
+fn save(image: &Image, output: &Path) -> Result<(), Box<dyn Error>> {
     let mut file = BufWriter::new(File::create_new(output)?);
     image.write_png(&mut file)?;
     file.flush()?;
-    println!("Page {page}: {}x{}", image.width(), image.height());
     Ok(())
 }

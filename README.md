@@ -6,8 +6,9 @@ same way on Linux, Windows and macOS. It is being built for
 
 **Experimental.** Today Minji recognizes the type of a file and draws CBZ comics
 with PNG, JPEG, WebP and GIF pages. It also draws PDF documents, finds and selects
-their text, and reads their contents and links. It cannot draw EPUB or CBR files
-yet.
+their text, and reads their contents and links. Of EPUB books it only reads the
+title, author, chapters, contents and cover: it cannot draw their text yet. It does
+not open CBR files.
 
 A damaged PDF can still take too much time or memory. Open files that you do not
 trust in a separate process with limits.
@@ -20,6 +21,9 @@ cargo run --release -- book.pdf --text 1     # the text of a page
 cargo run --release -- book.pdf --find "two words"
 cargo run --release -- book.pdf --contents
 cargo run --release -- book.pdf --links 1
+cargo run --release -- book.epub              # title, author and chapters
+cargo run --release -- book.epub --contents
+cargo run --release -- book.epub --cover cover.png
 ```
 
 See the [plan](docs/plan.md) for what comes next.

@@ -18,14 +18,12 @@ use hayro::{
 };
 
 use super::{decode_text, text::Rect};
-use crate::clean_text;
+use crate::{clean_text, web_address};
 
 const MAX_HEADINGS: usize = 50_000;
 const MAX_LEVEL: usize = 64;
 const MAX_NAMES: usize = 200_000;
 const MAX_LINKS: usize = 20_000;
-/// The longest web address, in bytes.
-const MAX_ADDRESS: usize = 8192;
 
 /// A place in the document.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -186,7 +184,10 @@ impl Places {
             }
             b"URI" => {
                 let address = action.get::<object::String<'_>>(b"URI")?;
-                address_of(address.as_bytes()).map(Target::Address)
+                str::from_utf8(address.as_bytes())
+                    .ok()
+                    .and_then(web_address)
+                    .map(Target::Address)
             }
             // The others open files, run programs or change the document.
             _ => None,
@@ -208,17 +209,6 @@ fn items<'a>(
 
 fn catalog(document: &Pdf) -> Option<Dict<'_>> {
     document.xref().get(document.xref().root_id())
-}
-
-/// An address that a browser or a mail program could open.
-fn address_of(bytes: &[u8]) -> Option<String> {
-    let address = str::from_utf8(bytes).ok()?.trim();
-    let (scheme, _) = address.split_once(':')?;
-    let known = ["http", "https", "mailto"]
-        .iter()
-        .any(|known| scheme.eq_ignore_ascii_case(known));
-    let clean = !address.chars().any(|c| c.is_control() || c.is_whitespace());
-    (known && clean && address.len() <= MAX_ADDRESS).then(|| address.to_owned())
 }
 
 /// The contents of the document, in order.

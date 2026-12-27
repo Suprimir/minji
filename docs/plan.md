@@ -33,8 +33,8 @@ and Kindle support stay in Hanni.
    write the steps as `#[inline(always)]` functions, not as large closures, or
    they lose those instructions.
 2. **PDF.** Done, except replacing the helper of Hanni. See [below](#pdf).
-3. **EPUB.** The CSS that books really use, not a whole browser. This is the
-   largest step. See [below](#epub).
+3. **EPUB.** In progress: it opens books, but does not draw them. The CSS that books
+   really use, not a whole browser. This is the largest step. See [below](#epub).
 4. **CBR.** Last. It depends on finding a RAR reader whose license fits.
 
 The program also saves a page as an image, to test and compare results, and
@@ -170,9 +170,12 @@ crates have `unsafe` code, though ours still has none.
 
 Each phase is one pull request and ends with results to review.
 
-1. **Opening.** The package, order of reading, contents, cover, title, author,
-   links between chapters, and hidden (obfuscated) fonts. EPUB 2 and 3. Limits as
-   in comics.
+1. **Opening.** Done, in `src/epub`: the package, order of reading, contents,
+   cover, title, author, links between chapters, and hidden (obfuscated) fonts. EPUB
+   2 and 3. A book with DRM gives an error.
+   - In 37 books the chapters and contents are the same as in a separate reading
+     with the parsers of Python. Each opens in 16 ms or less.
+   - Of 6000 damaged books, none panicked, went over 1 GB or took 10 seconds.
 2. **Drawing a chapter.** Blitz inside, with only the files of the book: never the
    network nor other files. Large initials. Size of letter, font, margins and
    colors that the reader chooses.

@@ -4,8 +4,8 @@
 
 //! An engine that opens and draws PDF, EPUB and comic files.
 //!
-//! Experimental: today it recognizes the type of a file, and draws PDF documents
-//! and CBZ comics.
+//! Experimental: today it recognizes the type of a file, draws PDF documents and
+//! CBZ comics, and reads the description and contents of EPUB books.
 //!
 //! ```no_run
 //! let mut comic = minji::Comic::open("comic.cbz")?;
@@ -22,14 +22,18 @@
 //! # Ok::<(), minji::Error>(())
 //! ```
 
+mod archive;
 mod comic;
+mod epub;
 mod error;
 mod fonts;
 mod image;
 mod pdf;
 mod webp;
+mod xml;
 
 pub use comic::{Comic, ComicInfo};
+pub use epub::{Epub, EpubHeading, EpubInfo, EpubPlace, EpubTarget};
 pub use error::Error;
 pub use image::Image;
 pub use pdf::{Area, Heading, Link, PageText, Pdf, PdfInfo, Place, Rect, Target, Word};
@@ -82,6 +86,20 @@ fn clean_text(text: &str) -> Option<String> {
         .collect();
     let text: String = words.join(" ").chars().take(MAX_FIELD).collect();
     (!text.is_empty()).then_some(text)
+}
+
+/// The longest web address, in bytes.
+const MAX_ADDRESS: usize = 8192;
+
+/// The address if it is of a kind that can be offered to whoever reads.
+fn web_address(text: &str) -> Option<String> {
+    let address = text.trim();
+    let (scheme, _) = address.split_once(':')?;
+    let known = ["http", "https", "mailto"]
+        .iter()
+        .any(|known| scheme.eq_ignore_ascii_case(known));
+    let clean = !address.chars().any(|c| c.is_control() || c.is_whitespace());
+    (known && clean && address.len() <= MAX_ADDRESS).then(|| address.to_owned())
 }
 
 #[cfg(test)]
