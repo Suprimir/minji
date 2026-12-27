@@ -7,7 +7,7 @@
 
 use blitz_dom::{Attribute, BaseDocument, NodeData, NodeId, QualName, local_name, ns};
 
-use super::css;
+use super::{css, limits::Budget};
 
 const MAX_RULES: usize = 200;
 const MAX_LETTERS: usize = 5000;
@@ -27,7 +27,11 @@ pub(super) fn separate(document: &mut BaseDocument, styles: &[String]) -> String
     let rules: Vec<_> = styles.iter().flat_map(|style| read(style)).collect();
     let mut letters: Vec<(NodeId, String)> = Vec::new();
     let mut css = String::new();
+    let budget = Budget::new(document);
     for (number, rule) in rules.iter().take(MAX_RULES).enumerate() {
+        if !budget.allows(&rule.selector) {
+            continue;
+        }
         let Ok(elements) = document.query_selector_all(&rule.selector) else {
             continue;
         };

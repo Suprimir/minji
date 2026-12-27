@@ -9,9 +9,11 @@ use std::collections::HashMap;
 
 use blitz_dom::{BaseDocument, NodeId};
 
-use super::css;
+use super::{css, limits::Budget};
 
 const MAX_RULES: usize = 2000;
+/// What would go after the last one is not shown.
+const MAX_PAGES: usize = 100_000;
 /// Differences smaller than this, in CSS pixels, come from rounding.
 const SMALL: f32 = 1.0;
 
@@ -76,10 +78,11 @@ pub(super) fn find_breaks(document: &BaseDocument, styles: &[String]) -> HashMap
             );
         }
     }
+    let budget = Budget::new(document);
     let mut count = 0;
     for style in styles {
         css::rules(style, &mut |selectors, declarations| {
-            if !declarations.contains("break-") || count == MAX_RULES {
+            if !declarations.contains("break-") || count == MAX_RULES || !budget.allows(selectors) {
                 return;
             }
             count += 1;
@@ -350,7 +353,7 @@ fn pages(rows: &[Row], first: f32, height: f32, spare: f32) -> Vec<Page> {
     let mut pages = Vec::new();
     let mut at = 0;
     let mut top = first;
-    while at < rows.len() {
+    while at < rows.len() && pages.len() < MAX_PAGES {
         // A space that leaves no place for what follows is not shown.
         if rows[at].bottom > top + height {
             top = rows[at].top;
@@ -401,7 +404,7 @@ fn continue_page(rows: &[Row], at: &mut usize, top: &mut f32, height: f32, pages
 /// Cuts a row higher than a page, as with columns whose lines are not at the same
 /// height. Gives where the last page starts, which can have more under the row.
 fn split(row: &Row, mut top: f32, height: f32, pages: &mut Vec<Page>) -> f32 {
-    while row.bottom > top + height {
+    while row.bottom > top + height && pages.len() < MAX_PAGES {
         let limit = top + height;
         let from = row
             .items

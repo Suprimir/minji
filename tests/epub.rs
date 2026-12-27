@@ -607,3 +607,95 @@ fn draws_marks_over_the_text() {
         assert_eq!(pixel(&page, left + 1, top + 1), [255, 220, 0]);
     }
 }
+
+#[test]
+fn stops_before_what_needs_too_much() {
+    let repeat = |part: &str, times: usize| part.repeat(times);
+    for body in [
+        repeat("<div>", 70),
+        repeat("<b>", 100_000),
+        repeat("<p>x</p>", 150_000),
+        repeat("<br/>", 40_000),
+        repeat("x", 60_000),
+        format!("<p {}>x</p>", repeat("a='' ", 20_000)),
+        "<hr style='height:1e30px'/>".to_owned(),
+        format!(
+            "<p style='box-shadow:0 0 9px red{}'>x</p>",
+            repeat(",0 0 9px red", 600)
+        ),
+    ] {
+        let (mut book, layout) = with_chapter(&format!("<html><body>{body}"), &[]);
+        let result = book.chapter(0, &layout);
+        assert!(matches!(result, Err(Error::TooLarge)), "{}", &body[..20]);
+    }
+    // A style sheet that never ends is left out, and the text can be read.
+    let link = "<html><head><link rel='stylesheet' href='../a.css'/></head><body>x</body></html>";
+    let sheet = repeat("a,b,c{x:y;", 1000);
+    let (mut book, layout) = with_chapter(link, &[("OPS/a.css", sheet.as_bytes())]);
+    assert_eq!(book.chapter(0, &layout).unwrap().find("x").len(), 1);
+    // This long text is not shown, so it is not a word.
+    let style = format!(
+        "<html><head><style>/*{}*/</style></head>",
+        repeat("x", 90_000)
+    );
+    let (mut book, layout) = with_chapter(&style, &[]);
+    book.chapter(0, &layout).unwrap();
+}
+
+#[test]
+fn does_not_fill_the_stack() {
+    // The smallest stack of the main thread, that of Windows.
+    let thread = std::thread::Builder::new().stack_size(1 << 20);
+    let work = || {
+        for style in [
+            "display:block",
+            "display:inline",
+            "display:inline-block",
+            "display:flex",
+            "display:grid",
+            "display:table",
+            "display:table-cell",
+            "float:left",
+            "position:absolute",
+            "overflow:hidden;opacity:.9",
+            "column-count:2",
+        ] {
+            let chapter = format!(
+                "<html><head><style>i{{{style}}} @media screen{{{}</style></head><body>{}x",
+                "@media screen{".repeat(20_000),
+                "<i>".repeat(60)
+            );
+            let (mut book, layout) = with_chapter(&chapter, &[]);
+            let mut chapter = book.chapter(0, &layout).unwrap();
+            chapter.draw_page(0).unwrap();
+            chapter.select((0.0, 0.0), (90.0, 90.0));
+        }
+    };
+    thread.spawn(work).unwrap().join().unwrap();
+}
+
+#[test]
+fn does_not_read_pictures_as_styles() {
+    // After the end of the picture there is what no style sheet can have. The quotes
+    // close those that its bytes could open.
+    let chapter = "<html><body><img src='../a.png' style='width:90px;height:90px'/>";
+    for quote in ["", "'", "\""] {
+        let mut picture = png(255);
+        picture.extend(format!("{quote}{{}}{}", "a,b,c{x:y;".repeat(1000)).bytes());
+        let (mut book, layout) = with_chapter(chapter, &[("OPS/a.png", &picture)]);
+        let mut chapter = book.chapter(0, &layout).unwrap();
+        assert_eq!(pixel(&chapter.draw(0.0, 100.0).unwrap(), 20, 50), RED);
+    }
+}
+
+#[test]
+fn draws_webp_pictures() {
+    let mut picture = Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(20, 30, image::Rgb([255, 0, 0]))
+        .write_to(&mut picture, image::ImageFormat::WebP)
+        .unwrap();
+    let chapter = "<html><body><img src='../a.webp'/></body></html>";
+    let (mut book, layout) = with_chapter(chapter, &[("OPS/a.webp", picture.get_ref())]);
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    assert_eq!(pixel(&chapter.draw(0.0, 100.0).unwrap(), 10, 30), RED);
+}

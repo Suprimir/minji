@@ -176,6 +176,31 @@ impl Element {
     }
 }
 
+/// The most tags open at once, and the most attributes in one. It is quick, but it can
+/// count too many: HTML does not need to close every tag.
+pub(crate) fn measure(text: &str) -> (usize, usize) {
+    const ALONE: [&str; 9] = ["br", "img", "hr", "meta", "link", "p", "li", "input", "col"];
+    let (mut depth, mut deepest, mut attributes) = (0_usize, 0, 0);
+    for tag in text.split('<').skip(1) {
+        let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+        attributes = attributes.max(tag.split_ascii_whitespace().count());
+        let name_end = tag
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(tag.len());
+        let name = &tag[..name_end];
+        if tag.starts_with('/') {
+            depth = depth.saturating_sub(1);
+        } else if !name.is_empty()
+            && !tag.ends_with('/')
+            && !ALONE.iter().any(|alone| name.eq_ignore_ascii_case(alone))
+        {
+            depth += 1;
+            deepest = deepest.max(depth);
+        }
+    }
+    (deepest, attributes)
+}
+
 /// Whether a file follows the rules of XML from start to end.
 pub(crate) fn is_well_formed(text: &str) -> bool {
     let mut reader = Reader::from_str(text);

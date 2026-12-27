@@ -5,6 +5,7 @@
 mod chapter;
 mod css;
 mod initials;
+mod limits;
 mod package;
 mod pages;
 mod path;
@@ -285,7 +286,7 @@ impl<R: Read + Seek> Epub<R> {
     pub fn chapter(&mut self, chapter: usize, layout: &EpubLayout) -> Result<EpubChapter, Error> {
         let path = &self.chapters.get(chapter).ok_or(Error::PageNotFound)?.path;
         let path = path.clone();
-        let bytes = self.read(&path, MAX_FILE)?;
+        let bytes = self.read(&path, limits::MAX_CHAPTER)?;
         EpubChapter::new(&path, &bytes, layout, |file| self.read(file, MAX_FILE))
     }
 

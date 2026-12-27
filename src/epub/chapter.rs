@@ -22,7 +22,7 @@ use blitz_traits::{
 };
 
 use super::{
-    initials,
+    initials, limits,
     pages::{self, Breaks, Page},
     text::{Lines, Text},
 };
@@ -267,6 +267,7 @@ impl EpubChapter {
         } else {
             xml::decode(bytes)
         };
+        limits::check_markup(&text)?;
         let requests = Arc::new(Requests::default());
         let config = DocumentConfig {
             base_url: Some(address.clone()),
@@ -282,9 +283,14 @@ impl EpubChapter {
             HtmlDocument::from_html(&text, config)
         };
 
+        limits::check(&document)?;
         let unused = alternate_styles(&document, &address);
         let style = add_style(&mut document)?;
         let mut styles = own_styles(&document);
+        let mut budget = limits::Budget::new(&document);
+        if !styles.iter().all(|style| budget.allows_sheet(style)) {
+            return Err(Error::TooLarge);
+        }
         let mut chapter = Self {
             document,
             layout: layout.clone(),
@@ -296,7 +302,7 @@ impl EpubChapter {
             lines: Lines::default(),
             marks: Vec::new(),
         };
-        let (mut files, mut size) = (0, 0);
+        let (mut files, mut size, mut pixels) = (0, 0, 0);
         let mut is_placed = false;
         for _ in 0..MAX_ROUNDS {
             chapter.document.handle_messages();
@@ -321,18 +327,27 @@ impl EpubChapter {
             for (request, handler) in waiting {
                 files += 1;
                 let address = request.url.to_string();
-                let is_style = request.headers.contains_key("accept");
+                // Pictures also say what they accept.
+                let accepts = request.headers.get("accept");
+                let is_style =
+                    accepts.is_some_and(|kinds| kinds.as_bytes().starts_with(b"text/css"));
                 let content = if is_style && unused.contains(&request.url) {
                     None
                 } else {
                     open(&address, &mut read)
+                        .and_then(|bytes| limits::check_file(bytes, &mut pixels))
                 };
+                let sheet = content.as_ref().filter(|_| is_style);
+                let sheet = sheet.map(|bytes| xml::decode(bytes));
+                // The chapter can be read without it.
+                let content = content.filter(|_| {
+                    let sheet = sheet.as_ref();
+                    sheet.is_none_or(|sheet| budget.allows_sheet(sheet))
+                });
                 match content {
                     Some(bytes) if files <= MAX_FILES && size + bytes.len() <= MAX_BYTES => {
                         size += bytes.len();
-                        if is_style {
-                            styles.push(xml::decode(&bytes));
-                        }
+                        styles.extend(sheet);
                         handler.bytes(address, Bytes::from(bytes));
                     }
                     _ => handler.error(address, "not available".into()),
@@ -340,7 +355,7 @@ impl EpubChapter {
             }
         }
         chapter.text = Text::read(&chapter.document, chapter.style);
-        chapter.cut();
+        chapter.cut()?;
         chapter.text.show(&chapter.lines);
         Ok(chapter)
     }
@@ -357,7 +372,8 @@ impl EpubChapter {
         self.document.resolve_at_time_origin();
     }
 
-    fn cut(&mut self) {
+    fn cut(&mut self) -> Result<(), Error> {
+        limits::check_drawing(&self.document)?;
         let height = (self.layout.height - 2.0 * EDGE).max(1.0);
         self.pages = pages::cut(&self.document, &self.breaks, EDGE, height, EDGE);
         self.lines = Lines::read(&self.document, &self.text);
@@ -365,6 +381,7 @@ impl EpubChapter {
             let range = mark.range.clone();
             *bounds = self.lines.bounds(&self.document, &self.text, range);
         }
+        Ok(())
     }
 
     pub fn layout(&self) -> &EpubLayout {
@@ -377,8 +394,7 @@ impl EpubChapter {
         self.layout = layout.clone();
         guard(|| {
             self.arrange();
-            self.cut();
-            Ok(())
+            self.cut()
         })
     }
 

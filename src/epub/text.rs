@@ -10,9 +10,9 @@ use std::{collections::HashMap, ops::Range};
 
 use blitz_dom::{
     BaseDocument, Node, NodeData, NodeId, local_name,
-    node::{Affinity, TextLayout},
+    node::{Affinity, TextBrush, TextLayout},
 };
-use parley::layout::{Cluster, ClusterSide};
+use parley::layout::{Cluster, ClusterSide, Line, PositionedLayoutItem};
 
 use super::pages::places;
 use crate::{
@@ -328,7 +328,6 @@ impl Lines {
     /// The rectangles around a range of the text: usually one for each line.
     pub fn bounds(&self, document: &BaseDocument, text: &Text, range: Range<usize>) -> Vec<Rect> {
         let mut found: Vec<((usize, usize), Rect)> = Vec::new();
-        let mut space = None;
         let first = text
             .parts
             .partition_point(|part| part.start + part.size <= range.start);
@@ -345,43 +344,47 @@ impl Lines {
                 let inside = at.clamp(part.start, part.start + part.size) - part.start;
                 lines.offset_map.layout_offset(part.node.as_u64(), inside)
             };
-            let (Some(mut at), Some(end)) = (place(range.start), place(range.end)) else {
+            let (Some(start), Some(end)) = (place(range.start), place(range.end)) else {
                 continue;
             };
+            let Some(first) = Cluster::from_byte_index(&lines.layout, start) else {
+                continue;
+            };
+            let first = first.path().line_index();
             let scale = document.viewport().scale();
-            while at < end {
-                let Some(cluster) = Cluster::from_byte_index(&lines.layout, at) else {
+            for (index, line) in lines.layout.lines().enumerate().skip(first) {
+                if line.text_range().start >= end {
                     break;
-                };
-                let letters = cluster.text_range();
-                at = letters.end.max(at + 1);
-                let c = lines.text.get(letters).unwrap_or_default();
-                let line = (number, cluster.path().line_index());
-                // The space at the end of a line can go out of the margin.
-                if c.trim().is_empty() {
-                    space = block.cluster(&cluster, scale).map(|bounds| (line, bounds));
-                    continue;
                 }
-                let Some(bounds) = block.cluster(&cluster, scale) else {
-                    continue;
-                };
-                if let Some((of, space)) = space.take()
-                    && let Some((last, all)) = found.last_mut()
-                    && *last == line
-                    && of == line
-                {
-                    *all = all.union(space);
-                }
-                match found.last_mut() {
-                    // In a line that mixes directions they can be apart.
-                    Some((last, all))
-                        if *last == line
-                            && bounds.left <= all.right + 1.0
-                            && bounds.right >= all.left - 1.0 =>
+                let line_number = (number, index);
+                let mut space: Option<Rect> = None;
+                for (letters, bounds) in block.letters(&line, scale, start..end) {
+                    // The space at the end of a line can go out of the margin.
+                    if lines
+                        .text
+                        .get(letters)
+                        .unwrap_or_default()
+                        .trim()
+                        .is_empty()
                     {
-                        *all = all.union(bounds);
+                        space = Some(bounds);
+                        continue;
                     }
-                    _ => found.push((line, bounds)),
+                    let last = found.last_mut().filter(|(last, _)| *last == line_number);
+                    match last {
+                        // In a line that mixes directions they can be apart.
+                        Some((_, all)) => {
+                            let joined = space.take().map_or(*all, |space| all.union(space));
+                            if bounds.left <= joined.right + 1.0
+                                && bounds.right >= joined.left - 1.0
+                            {
+                                *all = joined.union(bounds);
+                            } else {
+                                found.push((line_number, bounds));
+                            }
+                        }
+                        None => found.push((line_number, bounds)),
+                    }
                 }
             }
         }
@@ -403,12 +406,7 @@ impl Lines {
         &self,
         document: &'a BaseDocument,
         (x, y): (f32, f32),
-    ) -> Option<(
-        &'a Layout,
-        Cluster<'a, blitz_dom::node::TextBrush>,
-        ClusterSide,
-        bool,
-    )> {
+    ) -> Option<(&'a Layout, Cluster<'a, TextBrush>, ClusterSide, bool)> {
         let scale = document.viewport().scale();
         let distance = |block: &Block| {
             let (across, down) = block.bounds.distance(x, y);
@@ -549,11 +547,46 @@ impl Lines {
 }
 
 impl Block {
-    fn cluster(
+    /// The letters of a part of the text that are in a line, from left to right.
+    fn letters(
         &self,
-        cluster: &Cluster<'_, blitz_dom::node::TextBrush>,
+        line: &Line<'_, TextBrush>,
         scale: f32,
-    ) -> Option<Rect> {
+        range: Range<usize>,
+    ) -> Vec<(Range<usize>, Rect)> {
+        let mut letters = Vec::new();
+        let mut last = None;
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(glyphs) = item else {
+                continue;
+            };
+            let run = glyphs.run();
+            // It comes in several pieces if it has several styles.
+            if last.replace(run.index()) == Some(run.index()) {
+                continue;
+            }
+            let font = run.font_metrics();
+            let baseline = line.metrics().baseline;
+            let mut left = glyphs.offset();
+            for cluster in run.visual_clusters() {
+                let right = left + cluster.advance();
+                let place = cluster.text_range();
+                if place.start < range.end && place.end > range.start {
+                    let bounds = Rect {
+                        left: self.left + left / scale,
+                        top: self.top + (baseline - font.ascent) / scale,
+                        right: self.left + right / scale,
+                        bottom: self.top + (baseline + font.descent) / scale,
+                    };
+                    letters.push((place, bounds));
+                }
+                left = right;
+            }
+        }
+        letters
+    }
+
+    fn cluster(&self, cluster: &Cluster<'_, TextBrush>, scale: f32) -> Option<Rect> {
         let left = cluster.visual_offset()?;
         let run = cluster.run();
         let font = run.font_metrics();
