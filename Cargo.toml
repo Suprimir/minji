@@ -25,7 +25,7 @@ blitz-dom = { version = "=0.3.0-beta.8", default-features = false, features = [
     "writing-mode",
 ] }
 blitz-html = { version = "=0.3.0-beta.8", default-features = false }
-blitz-paint = { version = "=0.3.0-beta.8", default-features = false }
+blitz-paint = { version = "=0.3.0-beta.8", default-features = false, features = ["svg"] }
 blitz-traits = { version = "=0.3.0-beta.8", default-features = false }
 data-url = "0.3"
 fearless_simd = "1.4.0"
@@ -41,6 +41,8 @@ peniko = "0.6"
 quick-xml = { version = "0.43", features = ["escape-html"] }
 sha1 = { version = "0.11", default-features = false }
 unicode-normalization = "0.1"
+# Only to look inside of the pictures that Blitz has read.
+usvg = { version = "=0.51.0", default-features = false, features = ["text"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]

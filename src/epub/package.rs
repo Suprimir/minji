@@ -22,13 +22,25 @@ pub(super) struct Package {
     pub(super) items: Vec<String>,
     /// The place in `items` of each identifier.
     ids: HashMap<String, usize>,
-    /// The parts in reading order, as places in `items`.
-    pub(super) spine: Vec<(usize, bool)>,
+    /// The parts in reading order.
+    pub(super) spine: Vec<Part>,
+    /// The size of the pages with a fixed design that do not say it.
+    pub(super) page_size: Option<(f32, f32)>,
     /// The contents of EPUB 3 and of EPUB 2.
     pub(super) navigation: Option<usize>,
     pub(super) ncx: Option<usize>,
     /// The places where the cover can be, the best first.
     pub(super) covers: Vec<String>,
+}
+
+#[derive(Debug)]
+pub(super) struct Part {
+    /// A place in `items`.
+    pub(super) item: usize,
+    /// It is read in order with the others.
+    pub(super) main: bool,
+    /// It is one page with a fixed design, if it says something about it.
+    pub(super) fixed: Option<bool>,
 }
 
 /// An entry of the contents, before knowing its chapter.
@@ -80,7 +92,16 @@ impl Package {
         package.spine = elements(root, "spine", "itemref")
             .filter_map(|item| {
                 let at = package.item(item.attribute("idref")?)?;
-                Some((at, item.attribute("linear") != Some("no")))
+                let is = |layout| item.has("properties", layout);
+                Some(Part {
+                    item: at,
+                    main: item.attribute("linear") != Some("no"),
+                    fixed: if is("rendition:layout-pre-paginated") {
+                        Some(true)
+                    } else {
+                        is("rendition:layout-reflowable").then_some(false)
+                    },
+                })
             })
             .collect();
 
@@ -157,7 +178,16 @@ impl Package {
             .or_else(|| names(creators.iter().collect()));
 
         self.info.language = named("language").find_map(|language| clean_text(&language.text()));
-        self.info.fixed_layout = value("rendition:layout").as_deref() == Some("pre-paginated");
+        // Before EPUB 3, some books said it as the Kindle ones do.
+        let old = |name: &str| {
+            let meta = named("meta").find(|meta| meta.attribute("name") == Some(name))?;
+            Some(meta.attribute("content")?.trim().to_owned())
+        };
+        self.info.fixed_layout = value("rendition:layout").as_deref() == Some("pre-paginated")
+            || old("fixed-layout").as_deref() == Some("true");
+        self.page_size = value("rendition:viewport")
+            .and_then(|size| page_size(&size))
+            .or_else(|| page_size(&old("original-resolution")?));
 
         let mut identifiers: Vec<_> = named("identifier").take(MAX_VALUES).collect();
         identifiers.sort_by_key(|identifier| identifier.attribute("id") != main);
@@ -176,6 +206,26 @@ impl Package {
                 None => path::resolve(base, cover).map(|(path, _)| path),
             };
             self.covers.extend(path);
+        }
+    }
+}
+
+/// The size of a page, as in `width=600, height=800` or `600x800`. Without numbers, as in
+/// `width=device-width`, it is not that of a page.
+pub(super) fn page_size(text: &str) -> Option<(f32, f32)> {
+    let text = text.to_ascii_lowercase();
+    let number = |text: &str| {
+        let text = text.trim_start_matches(|letter: char| letter.is_whitespace() || letter == '=');
+        let end = text.find(|letter: char| !letter.is_ascii_digit() && letter != '.');
+        let side: f32 = text[..end.unwrap_or(text.len())].parse().ok()?;
+        (1.0..=f32::from(u16::MAX)).contains(&side).then_some(side)
+    };
+    let after = |name| number(text.split_once(name)?.1);
+    match (after("width"), after("height")) {
+        (Some(width), Some(height)) => Some((width, height)),
+        _ => {
+            let (width, height) = text.split_once('x')?;
+            Some((number(width)?, number(height)?))
         }
     }
 }
@@ -269,5 +319,26 @@ fn read_points(parent: &Element, level: usize, base: &str, entries: &mut Vec<Ent
             None => level,
         };
         read_points(point, inner, base, entries);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_size;
+
+    #[test]
+    fn reads_the_size_of_a_page() {
+        for (text, size) in [
+            ("width=600, height=837", Some((600.0, 837.0))),
+            ("Height = 80.5px;WIDTH=60px", Some((60.0, 80.5))),
+            ("1072x1448", Some((1072.0, 1448.0))),
+            ("width=device-width, initial-scale=1", None),
+            ("width=device-width, height=device-height", None),
+            ("width=0, height=9", None),
+            ("width=600", None),
+            ("", None),
+        ] {
+            assert_eq!(page_size(text), size, "{text}");
+        }
     }
 }

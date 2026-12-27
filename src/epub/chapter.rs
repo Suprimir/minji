@@ -22,7 +22,7 @@ use blitz_traits::{
 };
 
 use super::{
-    initials, limits,
+    initials, limits, package,
     pages::{self, Breaks, Page},
     text::{Lines, Text},
 };
@@ -51,6 +51,15 @@ pub struct EpubLayout {
     /// Pixels of the image for each CSS pixel, as in screens of high density.
     pub scale: f32,
     pub style: EpubStyle,
+}
+
+/// How the book says that a chapter is.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Design {
+    /// The text goes on in as many pages as it needs.
+    Free,
+    /// One page, with its size if the chapter does not say it.
+    Fixed(Option<(f32, f32)>),
 }
 
 /// Who chooses the look of the text.
@@ -185,10 +194,25 @@ impl EpubLayout {
     }
 }
 
+/// Where a page with a fixed design is shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fit {
+    /// Times the size of the page.
+    zoom: f32,
+    /// The space at its left, in CSS pixels of the layout.
+    left: f32,
+}
+
 /// A chapter ready to be drawn, in pages or as one long strip.
+///
+/// One with a fixed design is a single page, as large as it fits in the layout. It keeps
+/// the look of the book whatever the style is.
 pub struct EpubChapter {
     document: HtmlDocument,
     layout: EpubLayout,
+    /// The size of the page if the design is fixed, in its own CSS pixels. The document
+    /// is placed in them, and everything public is in those of the layout.
+    page: Option<(f32, f32)>,
     /// The element with our own rules.
     style: NodeId,
     /// The rules for the first letters, which do not change.
@@ -244,16 +268,18 @@ impl EpubChapter {
     pub(super) fn new(
         path: &str,
         bytes: &[u8],
+        design: Design,
         layout: &EpubLayout,
         read: impl FnMut(&str) -> Result<Vec<u8>, Error>,
     ) -> Result<Self, Error> {
         layout.check()?;
-        guard(|| Self::load(path, bytes, layout, read))
+        guard(|| Self::load(path, bytes, design, layout, read))
     }
 
     fn load(
         path: &str,
         bytes: &[u8],
+        design: Design,
         layout: &EpubLayout,
         mut read: impl FnMut(&str) -> Result<Vec<u8>, Error>,
     ) -> Result<Self, Error> {
@@ -284,6 +310,13 @@ impl EpubChapter {
         };
 
         limits::check(&document)?;
+        smooth_letters(&mut document);
+        let page = match design {
+            Design::Free => None,
+            Design::Fixed(_) if is_picture => limits::picture_size(bytes),
+            // Without a size, the text can at least be read.
+            Design::Fixed(size) => declared_size(&document).or(size),
+        };
         let unused = alternate_styles(&document, &address);
         let style = add_style(&mut document)?;
         let mut styles = own_styles(&document);
@@ -294,6 +327,7 @@ impl EpubChapter {
         let mut chapter = Self {
             document,
             layout: layout.clone(),
+            page,
             style,
             initials: String::new(),
             breaks: HashMap::new(),
@@ -362,8 +396,14 @@ impl EpubChapter {
 
     /// Applies our rules and places everything.
     fn arrange(&mut self) {
-        let css = format!("{}\n{}", self.initials, self.layout.css());
-        self.document.set_viewport(self.layout.viewport());
+        let own = match self.page {
+            // Other readers do not leave the space of browsers around the page.
+            Some(_) => ":where(body){margin:0}".to_owned(),
+            None => self.layout.css(),
+        };
+        let css = format!("{}\n{own}", self.initials);
+        let viewport = self.viewport();
+        self.document.set_viewport(viewport);
         let text = self.document.mutate().last_child_id(self.style);
         if let Some(text) = text {
             self.document.mutate().set_node_text(text, &css);
@@ -372,16 +412,71 @@ impl EpubChapter {
         self.document.resolve_at_time_origin();
     }
 
+    fn fit(&self) -> Fit {
+        let Some((width, height)) = self.page else {
+            return Fit {
+                zoom: 1.0,
+                left: 0.0,
+            };
+        };
+        let zoom = (self.layout.width / width).min(self.layout.height / height);
+        Fit {
+            zoom,
+            left: (self.layout.width - width * zoom) / 2.0,
+        }
+    }
+
+    /// Pixels of the image for each CSS pixel of the document.
+    fn scale(&self) -> f32 {
+        self.layout.scale * self.fit().zoom
+    }
+
+    fn viewport(&self) -> Viewport {
+        let Some((width, height)) = self.page else {
+            return self.layout.viewport();
+        };
+        let scale = self.scale();
+        let pixels = |side: f32| ((side * scale).round() as u32).max(1);
+        Viewport::new(pixels(width), pixels(height), scale, ColorScheme::Light)
+    }
+
     fn cut(&mut self) -> Result<(), Error> {
         limits::check_drawing(&self.document)?;
-        let height = (self.layout.height - 2.0 * EDGE).max(1.0);
-        self.pages = pages::cut(&self.document, &self.breaks, EDGE, height, EDGE);
-        self.lines = Lines::read(&self.document, &self.text);
+        self.pages = if let Some((_, bottom)) = self.page {
+            vec![Page { top: 0.0, bottom }]
+        } else {
+            let height = (self.layout.height - 2.0 * EDGE).max(1.0);
+            pages::cut(&self.document, &self.breaks, EDGE, height, EDGE)
+        };
+        self.lines = Lines::read(&self.document, &self.text, !self.is_fixed());
         for (mark, bounds) in &mut self.marks {
             let range = mark.range.clone();
             *bounds = self.lines.bounds(&self.document, &self.text, range);
         }
         Ok(())
+    }
+
+    /// Whether it is one page with a fixed design. The style of the layout does not change
+    /// it.
+    pub fn is_fixed(&self) -> bool {
+        self.page.is_some()
+    }
+
+    /// From the document to the strip.
+    fn shown(&self, bounds: Rect) -> Rect {
+        let Fit { zoom, left } = self.fit();
+        Rect {
+            left: bounds.left * zoom + left,
+            top: bounds.top * zoom,
+            right: bounds.right * zoom + left,
+            bottom: bounds.bottom * zoom,
+        }
+    }
+
+    /// From the strip to the document.
+    fn placed(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let Fit { zoom, left } = self.fit();
+        ((x - left) / zoom, y / zoom)
     }
 
     pub fn layout(&self) -> &EpubLayout {
@@ -400,6 +495,9 @@ impl EpubChapter {
 
     /// The height of the whole strip, in CSS pixels.
     pub fn height(&self) -> f32 {
+        if let Some((_, height)) = self.page {
+            return height * self.fit().zoom;
+        }
         let root = self.document.try_root_element();
         let height = root.map_or(0.0, |root| root.final_layout().size.height);
         // Some books say that the page is as high as the screen, and then go on.
@@ -427,7 +525,13 @@ impl EpubChapter {
     /// The place of the strip at the upper border of the image of a page. Adding it to a
     /// height in the page gives the same one in the strip.
     pub fn page_origin(&self, page: usize) -> Option<f32> {
-        self.page_top(page).map(|top| top - EDGE)
+        let top = self.page_top(page)?;
+        Some(if self.is_fixed() {
+            // It is in the middle.
+            (self.height() - self.layout.height) / 2.0
+        } else {
+            top - EDGE
+        })
     }
 
     /// All the text of the chapter as the file has it, also what is not seen. Places in
@@ -460,18 +564,23 @@ impl EpubChapter {
     /// The rectangles of the strip that cover a range of [`text`](Self::text): usually
     /// one for each line.
     pub fn bounds(&self, range: Range<usize>) -> Vec<Rect> {
-        self.lines.bounds(&self.document, &self.text, range)
+        let bounds = self.lines.bounds(&self.document, &self.text, range);
+        bounds.into_iter().map(|part| self.shown(part)).collect()
     }
 
     /// The word at a point of the strip, if there is one.
     pub fn word_at(&self, x: f32, y: f32) -> Option<Range<usize>> {
-        self.lines.word_at(&self.document, &self.text, (x, y))
+        let point = self.placed((x, y));
+        self.lines.word_at(&self.document, &self.text, point)
     }
 
     /// The text between two points of the strip, as when dragging the pointer from one
     /// to the other. A point outside of the text uses the closest letter.
     pub fn select(&self, from: (f32, f32), to: (f32, f32)) -> Range<usize> {
-        let at = |point| self.lines.offset_at(&self.document, &self.text, point);
+        let at = |point| {
+            let point = self.placed(point);
+            self.lines.offset_at(&self.document, &self.text, point)
+        };
         let (from, to) = (at(from), at(to));
         from.min(to)..from.max(to)
     }
@@ -479,13 +588,14 @@ impl EpubChapter {
     /// The first text under a place of the strip. It can be saved to come back later,
     /// even with another layout.
     pub fn text_at(&self, top: f32) -> Option<usize> {
+        let (_, top) = self.placed((0.0, top));
         self.lines.text_under(&self.document, &self.text, top)
     }
 
     /// Where a place of the text is in the strip.
     pub fn text_top(&self, at: usize) -> Option<f32> {
         let letter = self.lines.letter(&self.document, &self.text, at)?;
-        Some(letter.top)
+        Some(self.shown(letter).top)
     }
 
     /// The page with a place of the text.
@@ -499,7 +609,8 @@ impl EpubChapter {
     /// Where the element with an `id` is in the strip, as in
     /// [`EpubPlace::part`](crate::EpubPlace::part).
     pub fn part_top(&self, part: &str) -> Option<f32> {
-        self.lines.name(&self.document, &self.text, part)
+        let top = self.lines.name(&self.document, &self.text, part)?;
+        Some(top * self.fit().zoom)
     }
 
     pub fn links(&self) -> Vec<EpubLink> {
@@ -508,7 +619,7 @@ impl EpubChapter {
             .filter(|(_, bounds)| !bounds.is_empty())
             .map(|(reference, bounds)| EpubLink {
                 reference: reference.to_owned(),
-                bounds,
+                bounds: bounds.into_iter().map(|part| self.shown(part)).collect(),
             })
             .collect()
     }
@@ -516,13 +627,19 @@ impl EpubChapter {
     /// Where the pictures are, in the order of the chapter. Those that are not seen are
     /// there without a place, so the number of each one does not change.
     pub fn pictures(&self) -> Vec<Option<Rect>> {
-        self.lines.pictures(&self.text)
+        let pictures = self.lines.pictures(&self.text);
+        let shown = |place: Option<Rect>| place.map(|place| self.shown(place));
+        pictures.into_iter().map(shown).collect()
     }
 
     /// Changes the parts of the text drawn with other colors. The last ones go over
     /// the others.
     pub fn set_marks(&mut self, marks: &[EpubMark]) {
-        let place = |mark: &EpubMark| (mark.clone(), self.bounds(mark.range.clone()));
+        let place = |mark: &EpubMark| {
+            let range = mark.range.clone();
+            let bounds = self.lines.bounds(&self.document, &self.text, range);
+            (mark.clone(), bounds)
+        };
         self.marks = marks.iter().map(place).collect();
     }
 
@@ -530,6 +647,11 @@ impl EpubChapter {
     pub fn draw_page(&mut self, page: usize) -> Result<Image, Error> {
         let page = *self.pages.get(page).ok_or(Error::PageNotFound)?;
         let (width, height) = self.layout.viewport().window_size;
+        if self.is_fixed() {
+            let (_, own) = self.viewport().window_size;
+            let above = i64::from(height.saturating_sub(own) / 2);
+            return self.draw_fixed(-above, width, height);
+        }
         let scale = self.layout.scale;
         let edge = (EDGE * scale).round();
         let top = (page.top * scale).round();
@@ -558,22 +680,52 @@ impl EpubChapter {
             return Err(Error::InvalidLayout);
         }
         let height = height as u32;
+        if self.is_fixed() {
+            return self.draw_fixed((top * scale).round() as i64, width, height);
+        }
         let rgba = self.paint((top * scale).round(), width, height)?;
         Ok(Image::from_rgba(width, height, rgba))
     }
 
-    /// The strip from `top`, with everything in pixels of the image.
+    /// The strip from `top` with a fixed page, and paper around it.
+    fn draw_fixed(&mut self, top: i64, width: u32, height: u32) -> Result<Image, Error> {
+        if u64::from(width) * u64::from(height) > MAX_PIXELS {
+            return Err(Error::TooLarge);
+        }
+        let (own_width, own_height) = self.viewport().window_size;
+        let page = self.paint(0.0, own_width, own_height)?;
+        let [red, green, blue] = self.layout.paper();
+        let mut rgba = [red, green, blue, 255].repeat(width as usize * height as usize);
+        let left = (width.saturating_sub(own_width) / 2) as usize * 4;
+        let row = own_width.min(width) as usize * 4;
+        for (from, to) in page
+            .chunks_exact(own_width as usize * 4)
+            .zip(-top..)
+            .filter_map(|(from, at)| Some((from, usize::try_from(at).ok()?)))
+            .take_while(|&(_, at)| at < height as usize)
+        {
+            let start = to * width as usize * 4 + left;
+            rgba[start..start + row].copy_from_slice(&from[..row]);
+        }
+        Ok(Image::from_rgba(width, height, rgba))
+    }
+
+    /// The document from `top`, with everything in pixels of the image.
     fn paint(&mut self, top: f32, width: u32, height: u32) -> Result<Vec<u8>, Error> {
         if u64::from(width) * u64::from(height) > MAX_PIXELS {
             return Err(Error::TooLarge);
         }
-        let [red, green, blue] = self.layout.paper();
-        let scale = f64::from(self.layout.scale);
+        let [red, green, blue] = if self.is_fixed() {
+            [255; 3]
+        } else {
+            self.layout.paper()
+        };
+        let scale = self.scale();
         let mut rgba = guard(|| {
             let document: &mut BaseDocument = &mut self.document;
             document.set_viewport_scroll(blitz_dom::Point {
                 x: 0.0,
-                y: f64::from(top) / scale,
+                y: f64::from(top) / f64::from(scale),
             });
             Ok(render_to_buffer::<VelloCpuImageRenderer, _>(
                 |scene| {
@@ -595,7 +747,7 @@ impl EpubChapter {
         })?;
         for (mark, bounds) in &self.marks {
             for bounds in bounds {
-                paint_mark(&mut rgba, width, mark, *bounds, self.layout.scale, top);
+                paint_mark(&mut rgba, width, mark, *bounds, scale, top);
             }
         }
         Ok(rgba)
@@ -634,6 +786,25 @@ fn paint_mark(rgba: &mut [u8], width: u32, mark: &EpubMark, bounds: Rect, scale:
             }
         }
     }
+}
+
+/// Some drawings ask for text that is fast to draw. Browsers draw it as the rest, but
+/// Blitz leaves its edges rough.
+fn smooth_letters(document: &mut BaseDocument) {
+    let name = QualName::new(None, ns!(), "text-rendering".into());
+    let all = document.query_selector_all("[text-rendering]");
+    for element in all.unwrap_or_default() {
+        document.mutate().clear_attribute(element, name.clone());
+    }
+}
+
+/// The size of the page that the chapter gives.
+fn declared_size(document: &BaseDocument) -> Option<(f32, f32)> {
+    let all = document.query_selector_all("meta[name=viewport i]").ok()?;
+    all.iter().find_map(|&meta| {
+        let meta = document.get_node(meta)?;
+        package::page_size(meta.attr(local_name!("content"))?)
+    })
 }
 
 /// The style sheets written inside the chapter.

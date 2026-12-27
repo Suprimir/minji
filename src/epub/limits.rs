@@ -11,11 +11,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blitz_dom::{BaseDocument, NodeData};
+use blitz_dom::{BaseDocument, NodeData, node::ImageData};
 use image::{ImageFormat, ImageReader};
 
-use super::{css, pages::places};
-use crate::{Error, Image, image::MAX_PIXELS, xml};
+use super::{
+    css,
+    drawing::{self, Work},
+    pages::places,
+};
+use crate::{Error, Image, image::MAX_PIXELS, xml, xml::Element};
 
 /// Bytes of the file of a chapter.
 pub(super) const MAX_CHAPTER: u64 = 16 << 20;
@@ -97,10 +101,22 @@ pub(super) fn check(document: &BaseDocument) -> Result<(), Error> {
 /// Looks at what would be too slow to draw, once everything has its place.
 pub(super) fn check_drawing(document: &BaseDocument) -> Result<(), Error> {
     let mut shadows = 0;
+    let mut work = Work::default();
     for place in places(document) {
         let Some(node) = document.get_node(place.node) else {
             continue;
         };
+        if let Some(picture) = drawing::picture(node) {
+            work.add(&picture.tree)?;
+        }
+        let behind = node
+            .element_data()
+            .map(|element| &element.background_images);
+        for picture in behind.into_iter().flatten().flatten() {
+            if let ImageData::Svg(picture) = &picture.image {
+                work.add(&picture.tree)?;
+            }
+        }
         let Some(style) = node.primary_styles() else {
             continue;
         };
@@ -176,6 +192,25 @@ pub(super) fn check_file(bytes: Vec<u8>, pixels: &mut u64) -> Option<Vec<u8>> {
     let size = u64::from(width) * u64::from(height);
     *pixels += size;
     (size <= MAX_PIXELS && *pixels <= MAX_ALL_PIXELS).then_some(bytes)
+}
+
+/// In CSS pixels.
+pub(super) fn picture_size(bytes: &[u8]) -> Option<(f32, f32)> {
+    let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format();
+    let (width, height) = match reader.ok().and_then(|reader| reader.into_dimensions().ok()) {
+        Some((width, height)) => (width as f32, height as f32),
+        None => {
+            let xml = Element::parse(bytes);
+            let view = xml.find("svg")?.attribute("viewBox")?;
+            let mut sides = view
+                .split([' ', ','])
+                .filter(|side| !side.is_empty())
+                .skip(2);
+            (sides.next()?.parse().ok()?, sides.next()?.parse().ok()?)
+        }
+    };
+    let fits = |side: f32| (1.0..=f32::from(u16::MAX)).contains(&side);
+    (fits(width) && fits(height)).then_some((width, height))
 }
 
 #[cfg(test)]

@@ -224,8 +224,20 @@ Each phase is one pull request and ends with results to review.
    - A damaged font can make a page give an error instead of being drawn without it.
    - Thousands of `float` boxes, or a counter in each of thousands of elements, still
      take seconds. The separate process stays necessary.
-6. **What is left.** Vertical Japanese, ruby, hyphens, MathML and books with a fixed
-   design, in the order that matters most to readers.
+6. **What is left**, in several pull requests:
+   - **Fixed design and vector pictures.** Done, in `src/epub/chapter.rs` and
+     `src/epub/drawing.rs`. A page with a fixed design has the size that the book says,
+     is fitted to the layout, and does not take the style of the reader. The text inside
+     of SVG pictures can be found, selected and highlighted.
+     - SVG pictures were not drawn at all until now, because a feature of `blitz-paint`
+       was missing. They are the covers of most Gutenberg books and all the formulas of
+       one of them. They have limits of their own.
+     - In 29 pages of three books, against Chromium with the same size, less than 0.7%
+       of the pixels are clearly different.
+     - Of 4000 more damaged books, none crashed or took 30 seconds. Masks inside of
+       masks can still take 37 seconds to be refused.
+     - Two pages side by side are left to the program that shows them.
+   - **Still to do:** vertical Japanese, ruby, hyphens and MathML.
 7. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
    PDF there, so it does not disappear with this step alone.
 

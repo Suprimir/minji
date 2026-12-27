@@ -14,7 +14,10 @@ use blitz_dom::{
 };
 use parley::layout::{Cluster, ClusterSide, Line, PositionedLayoutItem};
 
-use super::pages::places;
+use super::{
+    drawing::{self, Letter},
+    pages::places,
+};
 use crate::{
     Rect,
     search::{self, is_cjk},
@@ -67,6 +70,8 @@ pub(super) struct Lines {
     /// The block of each part of the text.
     of_parts: Vec<Option<usize>>,
     boxes: HashMap<NodeId, Rect>,
+    /// The text inside of vector pictures, in the order of the chapter.
+    drawn: Vec<Letter>,
 }
 
 struct Block {
@@ -80,6 +85,12 @@ struct Block {
 enum Step {
     Enter(NodeId),
     Leave(NodeId),
+}
+
+impl Part {
+    fn range(&self) -> Range<usize> {
+        self.start..self.start + self.size
+    }
 }
 
 impl Text {
@@ -120,6 +131,10 @@ impl Text {
             };
             let name = &*element.name.local;
             starts_line |= LINES.contains(&name) || node.is_or_contains_block();
+            // In a vector picture each line can be apart without a space between.
+            let is_apart = || text.raw.ends_with(char::is_whitespace);
+            starts_line |= name == "text"
+                || name == "tspan" && element.attr(local_name!("y")).is_some() && !is_apart();
             let at = text.raw.len();
             if let Step::Leave(_) = step {
                 preformatted -= usize::from(name == "pre");
@@ -166,7 +181,7 @@ impl Text {
         let mut pieces = Vec::new();
         for (part, block) in self.parts.iter().zip(&lines.of_parts) {
             starts_line |= part.starts_line;
-            if block.is_none() {
+            if block.is_none() && lines.drawn(part.range()).is_empty() {
                 continue;
             }
             for (at, c) in self.raw[part.start..part.start + part.size].char_indices() {
@@ -263,6 +278,28 @@ impl Text {
         part.start + part.size
     }
 
+    /// The letters inside of an element with their places, without spaces.
+    fn inside(&self, document: &BaseDocument, element: NodeId) -> Vec<(usize, char)> {
+        let mut letters = Vec::new();
+        let mut waiting = vec![element];
+        while let Some(id) = waiting.pop() {
+            if let Some(&part) = self.by_node.get(&id) {
+                let part = self.parts[part].range();
+                let content = self.raw[part.clone()].char_indices();
+                let content = content.filter(|(_, c)| !c.is_whitespace());
+                letters.extend(content.map(|(at, c)| (part.start + at, c)));
+            }
+            let Some(node) = document.get_node(id) else {
+                continue;
+            };
+            let name = node.element_data().map(|element| &*element.name.local);
+            if name != Some("style") {
+                waiting.extend(node.children.iter().rev());
+            }
+        }
+        letters
+    }
+
     /// The first letter that is seen from a place on.
     fn letter_from(&self, at: usize) -> Option<Range<usize>> {
         let start = self.shown_at(at);
@@ -274,7 +311,8 @@ impl Text {
 }
 
 impl Lines {
-    pub fn read(document: &BaseDocument, text: &Text) -> Self {
+    /// `contains` says that pictures keep their proportions.
+    pub fn read(document: &BaseDocument, text: &Text, contains: bool) -> Self {
         let mut lines = Self::default();
         let mut of_nodes = HashMap::new();
         for place in places(document) {
@@ -290,6 +328,20 @@ impl Lines {
             };
             if layout.size.height > 0.0 {
                 lines.boxes.insert(place.node, bounds);
+            }
+            if let Some(picture) = drawing::picture(node) {
+                let (border, padding) = (&layout.border, &layout.padding);
+                let space = Rect {
+                    left: bounds.left + border.left + padding.left,
+                    top: bounds.top + border.top + padding.top,
+                    right: bounds.right - border.right - padding.right,
+                    bottom: bounds.bottom - border.bottom - padding.bottom,
+                };
+                let source = text.inside(document, place.node);
+                if !source.is_empty() {
+                    let letters = drawing::letters(picture, space, contains, &source);
+                    lines.drawn.extend(letters);
+                }
             }
             if let Some(text) = text_of(node) {
                 let offset = text.content_box_subpixel_offset;
@@ -322,7 +374,50 @@ impl Lines {
             None
         };
         lines.of_parts = text.parts.iter().map(block_of).collect();
+        lines.drawn.sort_by_key(|letter| letter.range.start);
         lines
+    }
+
+    /// The letters inside of vector pictures of a range of the text.
+    fn drawn(&self, range: Range<usize>) -> &[Letter] {
+        let from = |at| {
+            self.drawn
+                .partition_point(move |letter| letter.range.start < at)
+        };
+        let start = from(range.start);
+        &self.drawn[start..from(range.end).max(start)]
+    }
+
+    /// The rectangles around them, one for each line.
+    fn drawn_bounds(&self, range: Range<usize>) -> Vec<Rect> {
+        let mut found: Vec<Rect> = Vec::new();
+        for Letter { bounds, .. } in self.drawn(range) {
+            let height = bounds.bottom - bounds.top;
+            let follows = |last: &&mut Rect| {
+                (last.top - bounds.top).abs() < height / 2.0
+                    && bounds.left < last.right + height
+                    && bounds.right > last.left - height
+            };
+            match found.last_mut().filter(follows) {
+                Some(last) => *last = last.union(*bounds),
+                None => found.push(*bounds),
+            }
+        }
+        found
+    }
+
+    /// The one closest to a point, if no other text is closer.
+    fn closest_drawn(&self, document: &BaseDocument, (x, y): (f32, f32)) -> Option<&Letter> {
+        let distance = |bounds: &Rect| {
+            let (across, down) = bounds.distance(x, y);
+            across + down * 4.0
+        };
+        let order = |a: &&Letter, b: &&Letter| distance(&a.bounds).total_cmp(&distance(&b.bounds));
+        let letter = self.drawn.iter().min_by(order)?;
+        let limit = distance(&letter.bounds);
+        let is_closer =
+            |block: &Block| distance(&block.bounds) <= limit && has_text(document, block);
+        (!self.blocks.iter().any(is_closer)).then_some(letter)
     }
 
     /// The rectangles around a range of the text: usually one for each line.
@@ -398,7 +493,9 @@ impl Lines {
                 found[at].1.top = middle;
             }
         }
-        found.into_iter().map(|(_, bounds)| bounds).collect()
+        let mut found: Vec<_> = found.into_iter().map(|(_, bounds)| bounds).collect();
+        found.extend(self.drawn_bounds(range));
+        found
     }
 
     /// The letter closest to a point, and whether the point is over it.
@@ -415,12 +512,9 @@ impl Lines {
         let area = |block: &Block| {
             (block.bounds.right - block.bounds.left) * (block.bounds.bottom - block.bounds.top)
         };
-        let has_text = |block: &&Block| {
-            let text = document.get_node(block.node).and_then(text_of);
-            text.is_some_and(|text| !text.text.trim().is_empty())
-        };
         // A box can be inside of another one.
-        let block = self.blocks.iter().filter(has_text).min_by(|a, b| {
+        let block = self.blocks.iter().filter(|block| has_text(document, block));
+        let block = block.min_by(|a, b| {
             distance(a)
                 .total_cmp(&distance(b))
                 .then(area(a).total_cmp(&area(b)))
@@ -438,6 +532,10 @@ impl Lines {
 
     /// The place in the text closest to a point.
     pub fn offset_at(&self, document: &BaseDocument, text: &Text, point: (f32, f32)) -> usize {
+        if let Some(Letter { range, bounds }) = self.closest_drawn(document, point) {
+            let is_before = point.0 < f32::midpoint(bounds.left, bounds.right);
+            return if is_before { range.start } else { range.end };
+        }
         let Some((lines, cluster, side, _)) = self.closest(document, point) else {
             return 0;
         };
@@ -457,26 +555,15 @@ impl Lines {
         text: &Text,
         point: (f32, f32),
     ) -> Option<Range<usize>> {
+        if let Some(letter) = self.closest_drawn(document, point) {
+            let is_over = letter.bounds.distance(point.0, point.1) == (0.0, 0.0);
+            return is_over
+                .then(|| word_around(&text.raw, letter.range.clone()))
+                .flatten();
+        }
         let (lines, cluster, _, is_over) = self.closest(document, point)?;
         let range = cluster.text_range();
-        let c = lines.text.get(range.clone())?.chars().next()?;
-        if !is_over || !is_letter(c) {
-            return None;
-        }
-        let is_joined = |c: char| is_letter(c) && !is_cjk(c);
-        let (mut start, mut end) = (range.start, range.end);
-        if is_joined(c) {
-            let before = lines.text[..start].chars().rev();
-            start -= before
-                .take_while(|&c| is_joined(c))
-                .map(char::len_utf8)
-                .sum::<usize>();
-            let after = lines.text[end..].chars();
-            end += after
-                .take_while(|&c| is_joined(c))
-                .map(char::len_utf8)
-                .sum::<usize>();
-        }
+        let Range { start, end } = word_around(&lines.text, range).filter(|_| is_over)?;
         let start = text.origin(lines, start, Affinity::Downstream)?;
         let end = text.origin(lines, end, Affinity::Upstream)?;
         (start < end).then_some(start..end)
@@ -494,6 +581,10 @@ impl Lines {
         for (part, block) in text.parts.iter().zip(&self.of_parts) {
             let content = &text.raw[part.start..part.start + part.size];
             let Some(block) = block.map(|block| &self.blocks[block]) else {
+                let mut drawn = self.drawn(part.range()).iter();
+                if let Some(letter) = drawn.find(|letter| letter.bounds.bottom > top + 1.0) {
+                    return Some(letter.range.start);
+                }
                 continue;
             };
             if block.bounds.bottom <= top || content.trim().is_empty() {
@@ -618,6 +709,29 @@ impl Text {
 
 fn text_of(node: &Node) -> Option<&Layout> {
     node.element_data()?.inline_layout_data.as_deref()
+}
+
+fn has_text(document: &BaseDocument, block: &Block) -> bool {
+    let text = document.get_node(block.node).and_then(text_of);
+    text.is_some_and(|text| !text.text.trim().is_empty())
+}
+
+/// The word with the letter at `range`, if it is one.
+fn word_around(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+    let c = text.get(range.clone())?.chars().next()?;
+    if !is_letter(c) {
+        return None;
+    }
+    let is_joined = |c: &char| is_letter(*c) && !is_cjk(*c);
+    let size = |letters: &mut dyn Iterator<Item = char>| -> usize {
+        letters.take_while(is_joined).map(char::len_utf8).sum()
+    };
+    if !is_joined(&c) {
+        return Some(range);
+    }
+    let before = size(&mut text[..range.start].chars().rev());
+    let after = size(&mut text[range.end..].chars());
+    Some(range.start - before..range.end + after)
 }
 
 /// Also what is inside of a word, as in `don’t` or `well-known`.

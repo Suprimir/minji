@@ -4,6 +4,7 @@
 
 mod chapter;
 mod css;
+mod drawing;
 mod initials;
 mod limits;
 mod package;
@@ -21,7 +22,7 @@ use std::{
 
 pub use chapter::{EpubChapter, EpubLayout, EpubLink, EpubMark, EpubStyle, ReaderStyle};
 
-use self::{package::Package, protection::Method};
+use self::{chapter::Design, package::Package, protection::Method};
 use crate::{Error, Image, archive::Archive, web_address, xml::Element};
 
 /// The largest file of a book, once decompressed.
@@ -42,12 +43,14 @@ pub struct Epub<R> {
     chapters: Vec<Chapter>,
     headings: Vec<EpubHeading>,
     covers: Vec<String>,
+    page_size: Option<(f32, f32)>,
 }
 
 struct Chapter {
     path: String,
     key: String,
     main: bool,
+    fixed: bool,
 }
 
 /// What the book says about itself.
@@ -62,7 +65,7 @@ pub struct EpubInfo {
     /// Whether pages go from right to left, as in Arabic or manga.
     pub right_to_left: bool,
     /// Whether each chapter is a page with a fixed design, as in books of
-    /// pictures.
+    /// pictures. Some chapters can be different: see [`EpubChapter::is_fixed`].
     pub fixed_layout: bool,
 }
 
@@ -123,14 +126,21 @@ impl<R: Read + Seek> Epub<R> {
             chapters: Vec::new(),
             headings: Vec::new(),
             covers: Vec::new(),
+            page_size: None,
         };
         if let Ok(xml) = book.describe("META-INF/encryption.xml") {
             book.hidden = protection::methods(&xml);
         }
         let base = book.find_package(&names)?;
-        let package = Package::parse(&book.describe(&base)?, &base);
-        for &(item, main) in &package.spine {
-            let path = &package.items[item];
+        let mut package = Package::parse(&book.describe(&base)?, &base);
+        // Where Apple looked for it before EPUB 3.
+        if let Ok(xml) = book.describe("META-INF/com.apple.ibooks.display-options.xml") {
+            package.info.fixed_layout |= xml.descendants().any(|option| {
+                option.attribute("name") == Some("fixed-layout") && option.text().trim() == "true"
+            });
+        }
+        for part in &package.spine {
+            let path = &package.items[part.item];
             let key = path::key(path);
             // The other chapters can still be read.
             if !book.files.contains_key(&key) {
@@ -142,7 +152,8 @@ impl<R: Read + Seek> Epub<R> {
             book.chapters.push(Chapter {
                 path: path.clone(),
                 key,
-                main,
+                main: part.main,
+                fixed: part.fixed.unwrap_or(package.info.fixed_layout),
             });
         }
         if book.chapters.is_empty() {
@@ -152,6 +163,7 @@ impl<R: Read + Seek> Epub<R> {
         book.info = package.info;
         book.identifiers = package.identifiers;
         book.covers = package.covers;
+        book.page_size = package.page_size;
         Ok(book)
     }
 
@@ -284,10 +296,17 @@ impl<R: Read + Seek> Epub<R> {
     ///
     /// What the chapter asks for from outside of the book is ignored.
     pub fn chapter(&mut self, chapter: usize, layout: &EpubLayout) -> Result<EpubChapter, Error> {
-        let path = &self.chapters.get(chapter).ok_or(Error::PageNotFound)?.path;
-        let path = path.clone();
+        let chapter = self.chapters.get(chapter).ok_or(Error::PageNotFound)?;
+        let path = chapter.path.clone();
+        let design = if chapter.fixed {
+            Design::Fixed(self.page_size)
+        } else {
+            Design::Free
+        };
         let bytes = self.read(&path, limits::MAX_CHAPTER)?;
-        EpubChapter::new(&path, &bytes, layout, |file| self.read(file, MAX_FILE))
+        EpubChapter::new(&path, &bytes, design, layout, |file| {
+            self.read(file, MAX_FILE)
+        })
     }
 
     /// The picture of the cover, or nothing if the book does not say which it is.

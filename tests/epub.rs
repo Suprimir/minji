@@ -240,11 +240,24 @@ fn rejects_what_it_cannot_read() {
 
 /// A book with one chapter and other files, and a layout of 200 by 100 without margin.
 fn with_chapter(chapter: &str, files: &[(&str, &[u8])]) -> (Book, EpubLayout) {
-    let package = b"<package version='3.0'><metadata/><manifest>
-        <item id='a' href='text/a.xhtml'/></manifest><spine><itemref idref='a'/></spine></package>";
+    with_design("", "", chapter, files)
+}
+
+/// The same with more metadata, and what its place in the order says.
+fn with_design(
+    metadata: &str,
+    properties: &str,
+    chapter: &str,
+    files: &[(&str, &[u8])],
+) -> (Book, EpubLayout) {
+    let package = format!(
+        "<package version='3.0'><metadata>{metadata}</metadata><manifest>
+        <item id='a' href='text/a.xhtml'/></manifest>
+        <spine><itemref idref='a' properties='{properties}'/></spine></package>"
+    );
     let mut all = vec![
         CONTAINER,
-        ("OPS/book.opf", package.as_slice()),
+        ("OPS/book.opf", package.as_bytes()),
         ("OPS/text/a.xhtml", chapter.as_bytes()),
     ];
     all.extend(files);
@@ -670,6 +683,21 @@ fn does_not_fill_the_stack() {
             chapter.draw_page(0).unwrap();
             chapter.select((0.0, 0.0), (90.0, 90.0));
         }
+        // Each group has the one before, so what is drawn is deeper than the file.
+        let groups = |inside: &str| format!("{}{inside}{}", "<g>".repeat(50), "</g>".repeat(50));
+        let mut drawing = format!("<g id='g0'>{}</g>", groups("<text>x</text>"));
+        for number in 1..20 {
+            let inside = groups(&format!("<use href='#g{}'/>", number - 1));
+            drawing += &format!("<g id='g{number}'>{inside}</g>");
+        }
+        let chapter = format!(
+            "<html xmlns='http://www.w3.org/1999/xhtml'><body>
+            <svg xmlns='http://www.w3.org/2000/svg'>{drawing}</svg></body></html>"
+        );
+        let (mut book, layout) = with_chapter(&chapter, &[]);
+        if let Ok(mut chapter) = book.chapter(0, &layout) {
+            chapter.draw_page(0).unwrap();
+        }
     };
     thread.spawn(work).unwrap().join().unwrap();
 }
@@ -698,4 +726,153 @@ fn draws_webp_pictures() {
     let (mut book, layout) = with_chapter(chapter, &[("OPS/a.webp", picture.get_ref())]);
     let mut chapter = book.chapter(0, &layout).unwrap();
     assert_eq!(pixel(&chapter.draw(0.0, 100.0).unwrap(), 10, 30), RED);
+}
+
+const FIXED: &str = "<meta property='rendition:layout'>pre-paginated</meta>";
+/// A page of 100 by 400 with a blue square, and a word at its right.
+const FIXED_PAGE: &str =
+    "<html><head><meta name='viewport' content='width=100, height=400'/><style>
+    div{position:absolute;left:0;top:200px;width:40px;height:40px;background:blue}
+    a{position:absolute;left:50px;top:200px;font-size:20px;line-height:40px}</style></head>
+    <body><div id='square'></div><a href='b.xhtml'>one</a></body></html>";
+
+#[test]
+fn fits_pages_with_a_fixed_design() {
+    let (mut book, mut layout) = with_design(FIXED, "", FIXED_PAGE, &[]);
+    assert!(book.info().fixed_layout);
+    layout.style = EpubStyle::Reader(ReaderStyle {
+        paper: [1, 2, 3],
+        ..ReaderStyle::default()
+    });
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    assert!(chapter.is_fixed());
+    assert_eq!((chapter.page_count(), chapter.height()), (1, 100.0));
+    assert_eq!(chapter.page_origin(0), Some(0.0));
+    // The page takes 25 of the 200 pixels, in the middle, and only what is around has the
+    // colors of the reader.
+    let image = chapter.draw_page(0).unwrap();
+    assert_eq!((image.width(), image.height()), (200, 100));
+    assert_eq!(pixel(&image, 80, 55), [1, 2, 3]);
+    assert_eq!(pixel(&image, 120, 55), [1, 2, 3]);
+    assert_eq!(pixel(&image, 92, 55), BLUE);
+    assert_eq!(pixel(&image, 92, 20), WHITE);
+    // A part of the strip that starts before it.
+    let image = chapter.draw(-20.0, 90.0).unwrap();
+    assert_eq!(pixel(&image, 92, 10), [1, 2, 3]);
+    assert_eq!(pixel(&image, 92, 75), BLUE);
+
+    assert_eq!(chapter.part_top("square"), Some(50.0));
+    let word = chapter.find("one")[0].clone();
+    let bounds = chapter.bounds(word.clone())[0];
+    assert!((bounds.left - 100.0).abs() < 0.5, "{bounds:?}");
+    assert!(bounds.top > 50.0 && bounds.bottom < 60.0, "{bounds:?}");
+    assert_eq!(chapter.links()[0].bounds, [bounds]);
+    assert_eq!(chapter.word_at(bounds.left + 1.0, 55.0), Some(word));
+
+    // Wider than high, it is in the middle too.
+    (layout.width, layout.height) = (50.0, 300.0);
+    layout.scale = 2.0;
+    chapter.set_layout(&layout).unwrap();
+    assert_eq!(
+        (chapter.height(), chapter.page_origin(0)),
+        (200.0, Some(-50.0))
+    );
+    let image = chapter.draw_page(0).unwrap();
+    assert_eq!((image.width(), image.height()), (100, 600));
+    assert_eq!(pixel(&image, 10, 90), [1, 2, 3]);
+    assert_eq!(pixel(&image, 10, 100 + 2 * 105), BLUE);
+}
+
+#[test]
+fn knows_which_pages_have_a_fixed_design() {
+    let is_fixed = |metadata, properties, chapter, files| {
+        let (mut book, layout) = with_design(metadata, properties, chapter, files);
+        book.chapter(0, &layout).unwrap().is_fixed()
+    };
+    let apple = b"<display_options><platform name='*'><option name='fixed-layout'>true</option>
+        </platform></display_options>";
+    let apple = [(
+        "META-INF/com.apple.ibooks.display-options.xml",
+        apple.as_slice(),
+    )];
+    assert!(is_fixed(FIXED, "", FIXED_PAGE, &[]));
+    assert!(is_fixed(
+        "<meta name='fixed-layout' content='true'/>",
+        "",
+        FIXED_PAGE,
+        &[]
+    ));
+    assert!(is_fixed("", "", FIXED_PAGE, &apple));
+    assert!(is_fixed(
+        "",
+        "rendition:layout-pre-paginated",
+        FIXED_PAGE,
+        &[]
+    ));
+    assert!(!is_fixed(
+        FIXED,
+        "rendition:layout-reflowable",
+        FIXED_PAGE,
+        &[]
+    ));
+    assert!(!is_fixed("", "", FIXED_PAGE, &[]));
+    // Without a size, it is read as any other.
+    let page = "<html><body>Text</body></html>";
+    assert!(!is_fixed(FIXED, "", page, &[]));
+    let size = format!("{FIXED}<meta name='original-resolution' content='600x800'/>");
+    assert!(is_fixed(&size, "", page, &[]));
+}
+
+#[test]
+fn draws_vector_pictures_and_finds_their_text() {
+    let file = b"<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'>
+        <rect width='20' height='20' fill='blue'/></svg>";
+    let chapter = "<html xmlns='http://www.w3.org/1999/xhtml'><body>
+        <img src='../a.svg' style='display:block'/>
+        <svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'
+        width='160' height='50' viewBox='0 0 320 100' style='display:block'>
+        <style>rect{fill:#f00}</style><rect width='40' height='100'/>
+        <a xlink:href='b.xhtml'><text x='100' y='40' font-size='30'>Two <tspan>words</tspan></text></a>
+        <text x='100' y='90' font-size='30'>below</text></svg></body></html>";
+    let (mut book, mut layout) = with_chapter(chapter, &[("OPS/a.svg", file)]);
+    layout.height = 200.0;
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    let image = chapter.draw_page(0).unwrap();
+    assert_eq!(pixel(&image, 10, 28), BLUE);
+    assert_eq!(pixel(&image, 10, 60), RED);
+
+    let found = chapter.find("two words");
+    assert_eq!(found.len(), 1);
+    assert_eq!(chapter.copy(found[0].clone()), "Two words");
+    let bounds = chapter.bounds(found[0].clone());
+    // One line, that starts at 100 / 2, with its letters over 38 + 40 / 2.
+    assert_eq!(bounds.len(), 1, "{bounds:?}");
+    assert!((bounds[0].left - 50.0).abs() < 1.0, "{bounds:?}");
+    assert!(
+        bounds[0].top < 50.0 && bounds[0].bottom > 58.0,
+        "{bounds:?}"
+    );
+    assert!(chapter.find("rect").is_empty());
+
+    let word = chapter.word_at(bounds[0].left + 2.0, 55.0).unwrap();
+    assert_eq!(chapter.copy(word), "Two");
+    let selected = chapter.select((bounds[0].left, 55.0), (190.0, 82.0));
+    assert_eq!(chapter.copy(selected), "Two words\nbelow");
+    let below = chapter.text_at(65.0).unwrap();
+    assert!(chapter.text()[below..].starts_with("below"));
+}
+
+#[test]
+fn stops_before_drawings_that_need_too_much() {
+    let line = "<path d='M0 0H700' stroke='red' stroke-dasharray='.0001'/>";
+    let layers = "<g opacity='.5'><rect width='9' height='9'/><rect width='9' height='9'/></g>";
+    for drawing in [line.to_owned(), layers.repeat(6000)] {
+        let chapter = format!(
+            "<html xmlns='http://www.w3.org/1999/xhtml'><body>
+            <svg xmlns='http://www.w3.org/2000/svg' width='90' height='90'>{drawing}</svg>
+            </body></html>"
+        );
+        let (mut book, layout) = with_chapter(&chapter, &[]);
+        assert!(matches!(book.chapter(0, &layout), Err(Error::TooLarge)));
+    }
 }
