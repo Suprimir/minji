@@ -21,7 +21,7 @@ const PDF_SCALE: f32 = 2.0;
 
 const USAGE: &str = "Usage:
   minji FILE                  show what the file is
-  minji FILE PAGE OUTPUT.png  save a page, or the start of an EPUB chapter
+  minji FILE PAGE OUTPUT.png  save a page, or the first one of an EPUB chapter
   minji FILE --cover OUTPUT.png  save the cover of an EPUB as a new image
   minji FILE --text PAGE      show the text of a PDF page
   minji FILE --find WORDS     search in a PDF
@@ -233,12 +233,12 @@ fn save_page(path: &Path, page: usize, output: &Path) -> Result<(), Box<dyn Erro
         Format::Zip => Comic::open(path)?.page(page - 1)?,
         Format::Pdf => Pdf::open(path)?.page(page - 1, PDF_SCALE)?,
         Format::Epub => {
-            // The start of the chapter, with the design of the book.
+            // The first page of the chapter, with the design of the book.
             let layout = EpubLayout {
                 style: EpubStyle::Book { font_size: 16.0 },
                 ..EpubLayout::default()
             };
-            Epub::open(path)?.chapter(page - 1, &layout)?.draw(0.0)?
+            Epub::open(path)?.chapter(page - 1, &layout)?.draw_page(0)?
         }
         _ => return Err("this type of file cannot be drawn for now".into()),
     };

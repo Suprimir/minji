@@ -6,7 +6,9 @@
 
 use std::io::{Cursor, Write};
 
-use minji::{Epub, EpubLayout, EpubPlace, EpubStyle, EpubTarget, Error, Image, ReaderStyle};
+use minji::{
+    Epub, EpubChapter, EpubLayout, EpubPlace, EpubStyle, EpubTarget, Error, Image, ReaderStyle,
+};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 type Book = Epub<Cursor<Vec<u8>>>;
@@ -287,7 +289,7 @@ fn draws_a_chapter_with_the_files_of_the_book() {
     );
     let mut chapter = book.chapter(0, &layout).unwrap();
     assert_eq!(chapter.height(), 18.0 + 20.0 + 30.0 + 300.0 + 18.0);
-    let image = chapter.draw(0.0).unwrap();
+    let image = chapter.draw(0.0, 100.0).unwrap();
     assert_eq!((image.width(), image.height()), (200, 100));
     assert_eq!(pixel(&image, 5, 5), WHITE);
     assert_eq!(pixel(&image, 5, 25), BLUE);
@@ -295,10 +297,10 @@ fn draws_a_chapter_with_the_files_of_the_book() {
     assert_eq!(pixel(&image, 60, 50), WHITE);
 
     // Further down, and in a screen of high density.
-    assert_eq!(pixel(&chapter.draw(20.0).unwrap(), 5, 10), BLUE);
+    assert_eq!(pixel(&chapter.draw(20.0, 100.0).unwrap(), 5, 10), BLUE);
     layout.scale = 2.0;
     chapter.set_layout(&layout).unwrap();
-    let image = chapter.draw(20.0).unwrap();
+    let image = chapter.draw(20.0, 100.0).unwrap();
     assert_eq!((image.width(), image.height()), (400, 200));
     assert_eq!(pixel(&image, 10, 20), BLUE);
     assert_eq!(pixel(&image, 40, 60), RED);
@@ -315,7 +317,7 @@ fn only_reads_files_of_the_book() {
         path.trim_start_matches('/'),
     );
     let (mut book, layout) = with_chapter(&chapter, &[]);
-    let image = book.chapter(0, &layout).unwrap().draw(0.0).unwrap();
+    let image = book.chapter(0, &layout).unwrap().draw(0.0, 100.0).unwrap();
     std::fs::remove_file(&outside).unwrap();
     assert!(image.rgba().iter().all(|&value| value == 255));
 }
@@ -325,7 +327,7 @@ fn uses_the_style_of_the_reader() {
     let chapter = "<html><body style='background:red'><p>Some words</p></body></html>";
     let (mut book, mut layout) = with_chapter(chapter, &[]);
     let mut chapter = book.chapter(0, &layout).unwrap();
-    assert_eq!(pixel(&chapter.draw(0.0).unwrap(), 199, 99), RED);
+    assert_eq!(pixel(&chapter.draw(0.0, 100.0).unwrap(), 199, 99), RED);
     let small = chapter.height();
 
     layout.style = EpubStyle::Reader(ReaderStyle {
@@ -334,7 +336,10 @@ fn uses_the_style_of_the_reader() {
         ..ReaderStyle::default()
     });
     chapter.set_layout(&layout).unwrap();
-    assert_eq!(pixel(&chapter.draw(0.0).unwrap(), 199, 99), [10, 20, 30]);
+    assert_eq!(
+        pixel(&chapter.draw(0.0, 100.0).unwrap(), 199, 99),
+        [10, 20, 30]
+    );
     assert!(chapter.height() > small);
 
     for (width, margin, scale) in [
@@ -364,7 +369,7 @@ fn draws_large_initials() {
         p.first::first-letter{float:left;width:50px;height:60px;background:blue}</style></head>
         <body><p class='first'>Once</p><p>Other</p></body></html>";
     let (mut book, layout) = with_chapter(chapter, &[]);
-    let image = book.chapter(0, &layout).unwrap().draw(0.0).unwrap();
+    let image = book.chapter(0, &layout).unwrap().draw(0.0, 100.0).unwrap();
     assert_eq!(pixel(&image, 48, 75), BLUE);
     assert_eq!(pixel(&image, 48, 80), WHITE);
 }
@@ -380,6 +385,82 @@ fn accepts_damaged_chapters() {
         "<html><body><iframe src='a.xhtml'/><object data='a.xhtml'/></body></html>",
     ] {
         let (mut book, layout) = with_chapter(chapter, &[]);
-        book.chapter(0, &layout).unwrap().draw(0.0).unwrap();
+        book.chapter(0, &layout).unwrap().draw(0.0, 100.0).unwrap();
     }
+}
+
+const GREEN: [u8; 3] = [0, 128, 0];
+
+/// The color in the middle of the first row of each page, and of its last one.
+fn page_colors(chapter: &mut EpubChapter) -> Vec<([u8; 3], [u8; 3])> {
+    let scale = chapter.layout().scale;
+    (0..chapter.page_count())
+        .map(|page| {
+            let image = chapter.draw_page(page).unwrap();
+            let row = |y: f32| pixel(&image, 10, (y * scale) as u32);
+            assert_eq!((row(17.0), row(82.0)), (WHITE, WHITE));
+            (row(19.0), row(81.0))
+        })
+        .collect()
+}
+
+#[test]
+fn cuts_a_chapter_in_pages() {
+    // In each page there are 64 pixels for the content.
+    let chapter = "<html><head><style>div,hr{margin:0;border:0;height:40px;background:red}
+        .b{background:blue} .g{background:green}
+        .new{page-break-before:always} .end{height:10px;break-after:page}
+        @media print{div{page-break-before:always}}</style></head>
+        <body><div/><hr/><hr class='b'/><hr class='g new' style='height:20px'/><hr class='end'/>
+        <hr class='b' style='height:20px;break-after:avoid'/><hr style='height:20px'/>
+        </body></html>";
+    let chapter = chapter.replace("<div/>", "");
+    let (mut book, mut layout) = with_chapter(&chapter, &[]);
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    for scale in [1.0, 2.0] {
+        layout.scale = scale;
+        chapter.set_layout(&layout).unwrap();
+        assert_eq!(
+            page_colors(&mut chapter),
+            [(RED, WHITE), (BLUE, WHITE), (GREEN, WHITE), (BLUE, WHITE)]
+        );
+        assert_eq!(chapter.page_top(1), Some(58.0));
+        assert_eq!((chapter.page_at(0.0), chapter.page_at(57.0)), (0, 0));
+        assert_eq!((chapter.page_at(58.0), chapter.page_at(1e9)), (1, 3));
+    }
+    assert!(matches!(chapter.draw_page(4), Err(Error::PageNotFound)));
+
+    // With more space there are only the pages that the book asks for.
+    layout.height = 1000.0;
+    chapter.set_layout(&layout).unwrap();
+    assert_eq!(chapter.page_count(), 3);
+}
+
+#[test]
+fn does_not_break_lines_nor_pictures() {
+    let words = "Some words that need many lines. ".repeat(30);
+    let chapter = format!(
+        "<html><body><p>{words}</p><img src='../img/red.png' style='width:200px;height:500px'/>
+        <h2>A title</h2><p>{words}</p></body></html>"
+    );
+    let (mut book, mut layout) = with_chapter(&chapter, &[("OPS/img/red.png", &png(255))]);
+    layout.height = 300.0;
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    assert!(chapter.page_count() > 5);
+    let mut ink = [0, 0];
+    let mut has_picture = 0;
+    for page in 0..chapter.page_count() {
+        let image = chapter.draw_page(page).unwrap();
+        ink[0] += image.rgba().iter().filter(|&&value| value < 100).count();
+        has_picture += usize::from(image.rgba().chunks(4).any(|pixel| pixel[..3] == RED));
+    }
+    let mut top = 0.0;
+    while top < chapter.height() {
+        let image = chapter.draw(top, 100.0).unwrap();
+        ink[1] += image.rgba().iter().filter(|&&value| value < 100).count();
+        top += 100.0;
+    }
+    // Everything is once in the pages, and the picture in only one.
+    assert_eq!(ink[0], ink[1]);
+    assert_eq!(has_picture, 1);
 }

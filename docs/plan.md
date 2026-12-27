@@ -187,8 +187,18 @@ Each phase is one pull request and ends with results to review.
    - The 3171 chapters of 33 public books are drawn without errors, except the 13 of
      the book with a fixed design, which are blank.
    - The program grows from 13 to 38 MB.
-3. **Pages.** Cutting between lines, forced breaks, no lonely lines, pictures that
-   fit, and also continuous reading.
+3. **Pages.** Done, in `src/epub/pages.rs`: cuts between lines, the breaks that the
+   book asks for, no lonely lines, titles with their text, and pictures that fit. For
+   continuous reading, any part of the strip can be drawn.
+   - Of the 19 chapters of the trial, 12 have as many pages as in Hanni today. Three
+     have more because Hanni ignores the breaks of the book; without them, the
+     difference is one page at most. The other four differ by 1 to 3 pages: a long
+     table of contents, Arabic, vertical Japanese and a fixed design.
+   - In 1557 chapters of 33 public books, with 11,926 pages, the pages show the same as
+     the strip except in 11. Four are of a book with a fixed design; in the others only
+     small parts of borders or backgrounds changed in those that were looked at.
+   - Placing and cutting again takes 0.1 to 8 ms, and drawing a page some 10 ms.
+   - A box with a large space inside can lose its lower border at the end of a page.
 4. **Text.** Search, selection, highlights and links. Positions count the letters of
    the chapter as Hanni does today, so saved highlights and places stay valid.
 5. **Resistance.** Limits of depth, size and number of elements before Blitz, and

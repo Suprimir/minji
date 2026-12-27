@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::{
+    collections::HashMap,
     fmt::Write,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, PoisonError},
@@ -19,13 +20,18 @@ use blitz_traits::{
     shell::{ColorScheme, Viewport},
 };
 
-use super::initials;
+use super::{
+    initials,
+    pages::{self, Breaks, Page},
+};
 use crate::{Error, Image, image::MAX_PIXELS, xml};
 
 /// The address that stands for the root of the book.
 const ROOT: &str = "epub://book/";
 /// Without this name, the elements of an XML file mean nothing.
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
+/// The space above and below the text, in CSS pixels.
+const EDGE: f32 = 18.0;
 /// A style sheet can ask for others, and those for fonts and pictures.
 const MAX_ROUNDS: usize = 20;
 const MAX_FILES: usize = 5000;
@@ -141,10 +147,10 @@ impl EpubLayout {
     fn css(&self) -> String {
         let mut css = format!(
             "body{{box-sizing:border-box!important;margin:0!important;\
-             padding:18px {}px!important}}\
+             padding:{EDGE}px {}px!important}}\
              img,svg{{max-width:100%!important;max-height:{}px!important;object-fit:contain}}",
             self.margin,
-            (self.height - 40.0).max(1.0),
+            (self.height - 2.0 * EDGE - 4.0).max(1.0),
         );
         match &self.style {
             EpubStyle::Book { font_size } => {
@@ -177,7 +183,7 @@ impl EpubLayout {
     }
 }
 
-/// A chapter ready to be drawn, as one long strip.
+/// A chapter ready to be drawn, in pages or as one long strip.
 pub struct EpubChapter {
     document: HtmlDocument,
     layout: EpubLayout,
@@ -185,6 +191,8 @@ pub struct EpubChapter {
     style: NodeId,
     /// The rules for the first letters, which do not change.
     initials: String,
+    breaks: HashMap<NodeId, Breaks>,
+    pages: Vec<Page>,
 }
 
 /// The files that Blitz asks for wait here, because the book can only be read from
@@ -256,6 +264,8 @@ impl EpubChapter {
             layout: layout.clone(),
             style,
             initials: String::new(),
+            breaks: HashMap::new(),
+            pages: Vec::new(),
         };
         let (mut files, mut size) = (0, 0);
         let mut is_placed = false;
@@ -270,6 +280,7 @@ impl EpubChapter {
                     if styles.iter().any(|style| style.contains(":first-letter")) {
                         chapter.initials = initials::separate(&mut chapter.document, &styles);
                     }
+                    chapter.breaks = pages::find_breaks(&chapter.document, &styles);
                     chapter.arrange();
                     is_placed = true;
                 }
@@ -299,7 +310,7 @@ impl EpubChapter {
                 }
             }
         }
-
+        chapter.cut();
         Ok(chapter)
     }
 
@@ -315,6 +326,11 @@ impl EpubChapter {
         self.document.resolve_at_time_origin();
     }
 
+    fn cut(&mut self) {
+        let height = (self.layout.height - 2.0 * EDGE).max(1.0);
+        self.pages = pages::cut(&self.document, &self.breaks, EDGE, height, EDGE);
+    }
+
     pub fn layout(&self) -> &EpubLayout {
         &self.layout
     }
@@ -325,24 +341,78 @@ impl EpubChapter {
         self.layout = layout.clone();
         guard(|| {
             self.arrange();
+            self.cut();
             Ok(())
         })
     }
 
     /// The height of the whole strip, in CSS pixels.
     pub fn height(&self) -> f32 {
-        self.document
-            .try_root_element()
-            .map_or(0.0, |root| root.final_layout().size.height)
+        let root = self.document.try_root_element();
+        let height = root.map_or(0.0, |root| root.final_layout().size.height);
+        // Some books say that the page is as high as the screen, and then go on.
+        self.pages
+            .last()
+            .map_or(height, |page| height.max(page.bottom + EDGE))
     }
 
-    /// Draws the part of the strip that starts at `top`, with the size of the layout.
-    pub fn draw(&mut self, top: f32) -> Result<Image, Error> {
+    /// At least one, even if the chapter is empty.
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Where a page starts in the strip, in CSS pixels.
+    pub fn page_top(&self, page: usize) -> Option<f32> {
+        self.pages.get(page).map(|page| page.top)
+    }
+
+    /// The page with what is at a place of the strip.
+    pub fn page_at(&self, top: f32) -> usize {
+        let next = self.pages.partition_point(|page| page.top <= top);
+        next.saturating_sub(1)
+    }
+
+    /// Draws a page, with the size of the layout.
+    pub fn draw_page(&mut self, page: usize) -> Result<Image, Error> {
+        let page = *self.pages.get(page).ok_or(Error::PageNotFound)?;
         let (width, height) = self.layout.viewport().window_size;
+        let scale = self.layout.scale;
+        let edge = (EDGE * scale).round();
+        let top = (page.top * scale).round();
+        let mut rgba = self.paint(top - edge, width, height)?;
+        // The space around the page must not show the end of others.
+        let end = (page.bottom * scale).ceil() - top + edge;
+        let paper = self.paint((self.height() * scale).ceil(), 1, 1)?;
+        let row = width as usize * 4;
+        let from = (edge as usize * row).min(rgba.len());
+        let to = (end.max(0.0) as usize * row).clamp(from, rgba.len());
+        for part in [0..from, to..rgba.len()] {
+            for pixel in rgba[part].as_chunks_mut::<4>().0 {
+                pixel.copy_from_slice(&paper);
+            }
+        }
+        Ok(Image::from_rgba(width, height, rgba))
+    }
+
+    /// Draws a part of the strip, for continuous reading. The width is that of the
+    /// layout, and `height` is in CSS pixels.
+    pub fn draw(&mut self, top: f32, height: f32) -> Result<Image, Error> {
+        let scale = self.layout.scale;
+        let (width, _) = self.layout.viewport().window_size;
+        let height = (height * scale).round();
+        if !top.is_finite() || !(1.0..=f32::from(u16::MAX)).contains(&height) {
+            return Err(Error::InvalidLayout);
+        }
+        let height = height as u32;
+        let rgba = self.paint((top * scale).round(), width, height)?;
+        Ok(Image::from_rgba(width, height, rgba))
+    }
+
+    /// The strip from `top`, with everything in pixels of the image.
+    fn paint(&mut self, top: f32, width: u32, height: u32) -> Result<Vec<u8>, Error> {
         if u64::from(width) * u64::from(height) > MAX_PIXELS {
             return Err(Error::TooLarge);
         }
-        let top = (top.max(0.0) * self.layout.scale).round();
         let [red, green, blue] = self.layout.paper();
         let scale = f64::from(self.layout.scale);
         guard(|| {
@@ -351,7 +421,7 @@ impl EpubChapter {
                 x: 0.0,
                 y: f64::from(top) / scale,
             });
-            let rgba = render_to_buffer::<VelloCpuImageRenderer, _>(
+            Ok(render_to_buffer::<VelloCpuImageRenderer, _>(
                 |scene| {
                     let page = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
                     let paper = Color::from_rgb8(red, green, blue);
@@ -367,8 +437,7 @@ impl EpubChapter {
                 },
                 width,
                 height,
-            );
-            Ok(Image::from_rgba(width, height, rgba))
+            ))
         })
     }
 }

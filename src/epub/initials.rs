@@ -7,6 +7,8 @@
 
 use blitz_dom::{Attribute, BaseDocument, NodeData, NodeId, QualName, local_name, ns};
 
+use super::css;
+
 const MAX_RULES: usize = 200;
 const MAX_LETTERS: usize = 5000;
 /// Which rules apply to a letter, by number.
@@ -22,10 +24,7 @@ struct Rule {
 /// Separates the first letters that `styles` mention, and gives the rules for
 /// them.
 pub(super) fn separate(document: &mut BaseDocument, styles: &[String]) -> String {
-    let mut rules = Vec::new();
-    for style in styles {
-        read(&without_comments(style), &mut rules);
-    }
+    let rules: Vec<_> = styles.iter().flat_map(|style| read(style)).collect();
     let mut letters: Vec<(NodeId, String)> = Vec::new();
     let mut css = String::new();
     for (number, rule) in rules.iter().take(MAX_RULES).enumerate() {
@@ -122,62 +121,21 @@ fn split(document: &mut BaseDocument, text: NodeId, start: usize, end: usize) ->
     letter
 }
 
-fn without_comments(css: &str) -> String {
-    let mut output = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some((before, comment)) = rest.split_once("/*") {
-        output.push_str(before);
-        rest = comment.split_once("*/").map_or("", |(_, after)| after);
-    }
-    output + rest
-}
-
-/// Finds the rules for first letters, also inside the `@media` for screens.
-fn read(css: &str, rules: &mut Vec<Rule>) {
-    let mut rest = css;
-    while let Some(at) = rest.find(['{', ';']) {
-        let before = rest[..at].trim();
-        if rest.as_bytes()[at] == b';' {
-            rest = &rest[at + 1..];
-            continue;
-        }
-        let (inside, after) = block(&rest[at + 1..]);
-        rest = after;
-        if let Some(condition) = before.strip_prefix("@media") {
-            let condition = condition.trim();
-            if ["screen", "all", "only screen"].contains(&condition) {
-                read(inside, rules);
-            }
-        } else if !before.starts_with('@') && before.contains(":first-letter") {
-            rules.extend(before.split(',').filter_map(|selector| {
-                let selector = selector.trim().strip_suffix(":first-letter")?;
-                let selector = selector.strip_suffix(':').unwrap_or(selector);
-                let all = selector.is_empty() || selector.ends_with(char::is_whitespace);
-                Some(Rule {
-                    selector: format!("{selector}{}", if all { "*" } else { "" }),
-                    declarations: inside.trim().to_owned(),
-                })
-            }));
-        }
-    }
-}
-
-/// Separates what is before the `}` that closes a block from what follows.
-fn block(css: &str) -> (&str, &str) {
-    let mut depth = 0;
-    let mut quote = None;
-    for (at, byte) in css.bytes().enumerate() {
-        match (quote, byte) {
-            (Some(open), _) if open == byte => quote = None,
-            (Some(_), _) => {}
-            (None, b'"' | b'\'') => quote = Some(byte),
-            (None, b'{') => depth += 1,
-            (None, b'}') if depth == 0 => return (&css[..at], &css[at + 1..]),
-            (None, b'}') => depth -= 1,
-            _ => {}
-        }
-    }
-    (css, "")
+/// Finds the rules for first letters.
+fn read(css: &str) -> Vec<Rule> {
+    let mut found = Vec::new();
+    css::rules(css, &mut |selectors, declarations| {
+        found.extend(selectors.split(',').filter_map(|selector| {
+            let selector = selector.trim().strip_suffix(":first-letter")?;
+            let selector = selector.strip_suffix(':').unwrap_or(selector);
+            let all = selector.is_empty() || selector.ends_with(char::is_whitespace);
+            Some(Rule {
+                selector: format!("{selector}{}", if all { "*" } else { "" }),
+                declarations: declarations.to_owned(),
+            })
+        }));
+    });
+    found
 }
 
 #[cfg(test)]
@@ -200,8 +158,7 @@ mod tests {
             p.x::first-letter, h1, .y:first-letter { content: '}'; float:left }
             @media screen { p:first-letter{a:b} } @media print { p:first-letter{no:no} }
             @font-face{src:url(x)} div :first-letter{c:d";
-        let mut rules = Vec::new();
-        read(&without_comments(css), &mut rules);
+        let rules = read(css);
         let rules: Vec<_> = rules
             .iter()
             .map(|rule| (rule.selector.as_str(), rule.declarations.as_str()))
