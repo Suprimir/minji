@@ -9,6 +9,7 @@ mod package;
 mod pages;
 mod path;
 mod protection;
+mod text;
 
 use std::{
     collections::HashMap,
@@ -17,7 +18,7 @@ use std::{
     path::Path,
 };
 
-pub use chapter::{EpubChapter, EpubLayout, EpubStyle, ReaderStyle};
+pub use chapter::{EpubChapter, EpubLayout, EpubLink, EpubMark, EpubStyle, ReaderStyle};
 
 use self::{package::Package, protection::Method};
 use crate::{Error, Image, archive::Archive, web_address, xml::Element};

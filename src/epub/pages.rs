@@ -152,37 +152,65 @@ pub(super) fn cut(
     Content::read(document, breaks).cut(first, height, spare)
 }
 
+/// Where a box is in the strip.
+pub(super) struct Place {
+    pub node: NodeId,
+    pub left: f32,
+    pub top: f32,
+    /// It has no other boxes inside.
+    is_leaf: bool,
+}
+
+/// Every box of the chapter, without those that are not seen.
+pub(super) fn places(document: &BaseDocument) -> Vec<Place> {
+    let mut places = Vec::new();
+    let mut waiting: Vec<(NodeId, f32, f32)> = Vec::new();
+    waiting.extend(document.try_root_element().map(|root| (root.id, 0.0, 0.0)));
+    while let Some((id, left, top)) = waiting.pop() {
+        let Some(node) = document.get_node(id) else {
+            continue;
+        };
+        let location = node.final_layout().location;
+        let (left, top) = (left + location.x, top + location.y);
+        let before = waiting.len();
+        // Those out of the flow are among those of the element that places them.
+        let is_in_flow = |child: &&NodeId| {
+            let child = document.get_node(**child);
+            !child.is_some_and(|child| child.is_out_of_flow())
+        };
+        waiting.extend(
+            node.layout_children
+                .borrow()
+                .iter()
+                .flatten()
+                .filter(is_in_flow)
+                .chain(node.hoisted_children.borrow().iter())
+                .map(|child| (*child, left, top)),
+        );
+        places.push(Place {
+            node: id,
+            left,
+            top,
+            is_leaf: waiting.len() == before,
+        });
+    }
+    places
+}
+
 impl Content {
     fn read(document: &BaseDocument, breaks: &HashMap<NodeId, Breaks>) -> Self {
         let mut content = Self::default();
         let scale = document.viewport().scale();
-        let mut waiting: Vec<(NodeId, f32)> = Vec::new();
-        waiting.extend(document.try_root_element().map(|root| (root.id, 0.0)));
-        while let Some((id, above)) = waiting.pop() {
-            let Some(node) = document.get_node(id) else {
+        for place in places(document) {
+            let Some(node) = document.get_node(place.node) else {
                 continue;
             };
-            let layout = node.final_layout();
-            let top = above + layout.location.y;
-            let bottom = top + layout.size.height;
-            let first = waiting.len();
-            waiting.extend(
-                node.layout_children
-                    .borrow()
-                    .iter()
-                    .flatten()
-                    .filter(|child| {
-                        // These are among those of the element that places them.
-                        !document
-                            .get_node(**child)
-                            .is_some_and(|child| child.is_out_of_flow())
-                    })
-                    .chain(node.hoisted_children.borrow().iter())
-                    .map(|child| (*child, top)),
-            );
             let Some(element) = node.element_data() else {
                 continue;
             };
+            let layout = node.final_layout();
+            let top = place.top;
+            let bottom = top + layout.size.height;
             // The space of the body is ours, and each page has it already.
             let is_body = &*element.name.local == "body";
             let edge = |border: f32, padding: f32| !is_body && border + padding > 0.0;
@@ -194,7 +222,7 @@ impl Content {
                 content.closes.push(bottom);
             }
             if let Some(text) = &element.inline_layout_data {
-                let start = top + layout.border.top + layout.padding.top;
+                let start = top + layout.border.top + layout.padding.top + text.block_offset;
                 let count = text.layout.len();
                 let is_empty = text.text.trim().is_empty() && text.layout.inline_boxes().len() == 0;
                 for (number, line) in text.layout.lines().enumerate() {
@@ -209,14 +237,17 @@ impl Content {
                         follows: number > 0 && (number == 1 || number + 1 == count),
                     });
                 }
-            } else if waiting.len() == first && layout.size.height > 0.0 {
+            } else if place.is_leaf && layout.size.height > 0.0 {
                 content.items.push(Item {
                     top,
                     bottom,
                     follows: false,
                 });
             }
-            if let Some(breaks) = breaks.get(&id).filter(|_| node.is_or_contains_block()) {
+            if let Some(breaks) = breaks
+                .get(&place.node)
+                .filter(|_| node.is_or_contains_block())
+            {
                 match breaks.before {
                     Break::Page => content.starts.push((top, top - layout.margin.top.max(0.0))),
                     Break::Avoid => content.joined.push(top),

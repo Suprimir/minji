@@ -5,7 +5,7 @@
 //! An engine that opens and draws PDF, EPUB and comic files.
 //!
 //! Experimental: today it recognizes the type of a file, draws PDF documents and
-//! CBZ comics, and reads the description and contents of EPUB books.
+//! CBZ comics, and the chapters of EPUB books.
 //!
 //! ```no_run
 //! let mut comic = minji::Comic::open("comic.cbz")?;
@@ -29,13 +29,14 @@ mod error;
 mod fonts;
 mod image;
 mod pdf;
+mod search;
 mod webp;
 mod xml;
 
 pub use comic::{Comic, ComicInfo};
 pub use epub::{
-    Epub, EpubChapter, EpubHeading, EpubInfo, EpubLayout, EpubPlace, EpubStyle, EpubTarget,
-    ReaderStyle,
+    Epub, EpubChapter, EpubHeading, EpubInfo, EpubLayout, EpubLink, EpubMark, EpubPlace, EpubStyle,
+    EpubTarget, ReaderStyle,
 };
 pub use error::Error;
 pub use image::Image;

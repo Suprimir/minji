@@ -192,8 +192,119 @@ Each phase is one pull request and ends with results to review.
    continuous reading, any part of the strip can be drawn.
    - Of the 19 chapters of the trial, 12 have as many pages as in Hanni today. Three
      have more because Hanni ignores the breaks of the book; without them, the
-     difference is one page at most. The other four differ by 1 to 3 pages: a long
-     table of contents, Arabic, vertical Japanese and a fixed design.
+     difference is one page at most. The other four differ by 1 to 3 pages: a
+     technical specification, Arabic, vertical Japanese and a fixed design.
+   - In 1557 chapters of 33 public books, with 11,926 pages, the pages show the same as
+     the strip except in 11. Four are of a book with a fixed design; in the others only
+     small parts of borders or backgrounds changed in those that were looked at.
+   - Placing and cutting again takes 0.1 to 8 ms, and drawing a page some 10 ms.
+   - A box with a large space inside can lose its lower border at the end of a page.
+4. **Text.** Done, in `src/epub/text.rs`: search, selection, copying, highlights,
+   links, and places that can be saved and do not change with the layout. They count
+   all the text of the body, in UTF-16 if asked, as Hanni saves them.
+   - Of the 34,929 words that Chromium placed in 19 chapters, Minji finds all of them
+     from the number that Chromium gives, except the 140 of the book with a fixed
+     design. In 14 chapters at least 97% start within 3 pixels of the same place, and
+     one more has 94%. The others are Arabic, vertical Japanese, the fixed design and
+     a book whose hidden fonts Chromium does not show.
+   - Searching in a chapter of 320,000 letters takes 8 ms.
+   - Hanni also saves places by the number of a picture; `pictures` gives them in the
+     same order.
+5. **Resistance.** Done, in `src/pdf/check.rs`. hayro cannot be stopped once it
+   starts, so Minji looks at each page before. A quick look finds huge numbers,
+   parts inside other parts, and streams or images that take too much memory.
+   Only a suspicious page is then rehearsed: hayro goes through it, but Minji
+   counts the work instead of drawing, and stops at a limit.
+   - Of 12000 damaged files, none crashed, went over 1.5 GB or took more than 20
+     seconds. Before, 10 of each 6000 did.
+   - About 35 of each 6000 now give an error where a page, often wrong, was drawn
+     before: they draw something billions of times larger than the page.
+   - Files made to attack still find other ways, such as a color function with
+     thousands of steps. The separate process stays necessary.
+6. **Hanni.** Replace its Poppler helper, in Hanni and with its own review.
+   Tried with a prototype that speaks the protocol of that helper: Hanni does not
+   notice the change, its tests pass, and Minji needs no new functions.
+   - Turning to a page takes between a third and three quarters of the time in
+     seven of eight files, and the same in the other. Memory is lower in seven.
+     Reading all the text is faster in some files and slower in others.
+   - Highlights: about two of three positions would move. Looking for the text of
+     the highlight finds 98% of the words of a paragraph, but the wrong copy of one
+     in eight single words. The place on the page keeps practically all.
+   - So Hanni first saves the place of each highlight, with Poppler still there,
+     then changes the helper, and then removes Poppler.
+   - Only tried on Linux. Windows and macOS need their own memory limit.
+
+Known risks:
+
+- **Time and memory.** A library cannot stop itself safely. Hanni must keep
+  drawing PDF in a separate process with a time and memory limit, as it does now.
+- **Saved highlights.** Hanni stores them as positions in the text that Poppler
+  gives. Different words or order would move them. Phase 6 saves their place on
+  the page before replacing anything.
+- **Fonts that are not embedded.** The result depends on the replacement; the
+  trial decides if those inside hayro are enough.
+
+## EPUB
+
+Hanni shows EPUB with Qt WebEngine, which is Chromium. Minji needs four parts:
+opening the book, applying its CSS, placing everything, and cutting it in pages.
+
+**What books use.** Counted in 35 books: 33 public ones and 2 recent novels.
+Almost all is margins, fonts, alignment, colors and borders. About a third use
+`float`, half use tables, one uses `flex` or `grid`, and
+one has MathML.
+
+**Trial.** The largest chapter of 19 books, 800 pixels wide, against the engine
+that Hanni uses today.
+
+- [Blitz](https://github.com/DioxusLabs/blitz) 0.3 beta, MIT OR Apache-2.0, uses the
+  CSS engine of Firefox. In 16 chapters at least 90% of the line breaks compared
+  were those of Chromium, and in 14 of them all were. The other three are Arabic,
+  where the comparison was not reliable, vertical Japanese, and a book with a fixed
+  design whose words could not be compared.
+- Opening a chapter took 147 ms (median), some 40 ms more to paint it, and 48 MB.
+  The present helper takes 1.7 seconds, with starting and reading the book
+  included, and 390 MB.
+- Blitz does not cut in pages. Cutting between lines, outside of it, gave as many
+  pages as Chromium in 11 of 15 chapters and one less in the others.
+- It lacks `::first-letter`, used for large initials (Minji adds it), `hyphens`, page breaks,
+  MathML and correct ruby.
+- Of 19 hostile files, 14 were drawn and 5 ended by time, memory or a stack
+  overflow, which cannot be caught. The separate process stays necessary.
+- Rito does nearly the same, but AGPL-3.0 does not fit. chapbook fits, but one
+  person makes it and it lays out a smaller part of CSS.
+
+**Decision: use Blitz behind our own types, and do the pages ourselves.** Our own
+layout would take far longer to match these results. The costs: it is a beta, so
+its version is fixed; it adds about 290 crates and 20 MB to the program; and those
+crates have `unsafe` code, though ours still has none.
+
+Each phase is one pull request and ends with results to review.
+
+1. **Opening.** Done, in `src/epub`: the package, order of reading, contents,
+   cover, title, author, links between chapters, and hidden (obfuscated) fonts. EPUB
+   2 and 3. A book with DRM gives an error.
+   - In 37 books the chapters and contents are the same as in a separate reading
+     with the parsers of Python. Each opens in 16 ms or less.
+   - Of 6000 damaged books, none panicked, went over 1 GB or took 10 seconds.
+2. **Drawing a chapter.** Done, in `src/epub/chapter.rs`: Blitz inside, with only the
+   files of the book, never the network nor other files. Large initials. Size of
+   letter, with or without serifs, margins and colors that the reader chooses.
+   - Of the 19 chapters of the trial, 14 have the height of Chromium within 0.6% and
+     one within 5%. A short one has its text in the same rows. Arabic is 12% shorter,
+     vertical Japanese is wrong, and the book with a fixed design comes out blank.
+   - Opening a chapter takes 141 ms (median), painting it 27 ms and changing its
+     size 2 ms, with 59 MB. A chapter of 89,000 pixels takes 0.8 seconds.
+   - The 3171 chapters of 33 public books are drawn without errors, except the 13 of
+     the book with a fixed design, which are blank.
+   - The program grows from 13 to 38 MB.
+3. **Pages.** Done, in `src/epub/pages.rs`: cuts between lines, the breaks that the
+   book asks for, no lonely lines, titles with their text, and pictures that fit. For
+   continuous reading, any part of the strip can be drawn.
+   - Of the 19 chapters of the trial, 12 have as many pages as in Hanni today. Three
+     have more because Hanni ignores the breaks of the book; without them, the
+     difference is one page at most. The other four differ by 1 to 3 pages: a
+     technical specification, Arabic, vertical Japanese and a fixed design.
    - In 1557 chapters of 33 public books, with 11,926 pages, the pages show the same as
      the strip except in 11. Four are of a book with a fixed design; in the others only
      small parts of borders or backgrounds changed in those that were looked at.

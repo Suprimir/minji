@@ -7,7 +7,8 @@
 use std::io::{Cursor, Write};
 
 use minji::{
-    Epub, EpubChapter, EpubLayout, EpubPlace, EpubStyle, EpubTarget, Error, Image, ReaderStyle,
+    Epub, EpubChapter, EpubLayout, EpubMark, EpubPlace, EpubStyle, EpubTarget, Error, Image,
+    ReaderStyle,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -463,4 +464,146 @@ fn does_not_break_lines_nor_pictures() {
     // Everything is once in the pages, and the picture in only one.
     assert_eq!(ink[0], ink[1]);
     assert_eq!(has_picture, 1);
+}
+
+#[test]
+fn keeps_the_places_of_the_text() {
+    let chapter = "<html><head><title>No</title><style>.no{display:none}</style></head><body>
+<h1>A\u{a0}title</h1><p class='no'>Hidden word</p>
+<p>Caf\u{e9} \u{1f600} <b>bo</b>ld   and
+long.</p><p>Extra\u{ad}ordinary</p></body></html>";
+    let (mut book, mut layout) = with_chapter(chapter, &[]);
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    // As a browser has it: with the hidden text, the lines and the spaces.
+    let text =
+        "\nA\u{a0}titleHidden word\nCaf\u{e9} \u{1f600} bold   and\nlong.Extra\u{ad}ordinary";
+    assert_eq!(chapter.text(), text);
+    for at in (0..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+        let units = text[..at].encode_utf16().count();
+        assert_eq!(chapter.utf16_at(at), units);
+        assert_eq!(chapter.byte_at(units), at);
+    }
+
+    let find = |query: &str| {
+        let found = chapter.find(query);
+        let parts = found.iter().map(|range| text[range.clone()].to_owned());
+        parts.collect::<Vec<_>>()
+    };
+    assert_eq!(find("CAFE"), ["Caf\u{e9}"]);
+    assert_eq!(find("bold and long"), ["bold   and\nlong"]);
+    assert_eq!(find("extraordinary"), ["Extra\u{ad}ordinary"]);
+    assert!(find("hidden").is_empty() && find("titlecaf").is_empty() && find(" ").is_empty());
+
+    let all = chapter.copy(0..text.len());
+    assert_eq!(
+        all,
+        "A title\nCaf\u{e9} \u{1f600} bold and long.\nExtraordinary"
+    );
+    let bold = chapter.find("bold").remove(0);
+    assert_eq!(chapter.copy(bold.clone()), "bold");
+    assert_eq!(chapter.copy(5000..9000), "");
+    assert!(chapter.bounds(5000..9000).is_empty());
+    assert!(chapter.bounds(text.find("Hidden").unwrap()..20).is_empty());
+
+    // Two letters in bold and two that are not, in the same line.
+    for scale in [1.0, 2.0] {
+        layout.scale = scale;
+        chapter.set_layout(&layout).unwrap();
+        let bounds = chapter.bounds(bold.clone());
+        assert_eq!(bounds.len(), 1);
+        let middle = f32::midpoint(bounds[0].top, bounds[0].bottom);
+        assert_eq!(
+            chapter.word_at(bounds[0].left + 2.0, middle),
+            Some(bold.clone())
+        );
+        assert_eq!(chapter.word_at(bounds[0].left + 2.0, -50.0), None);
+        let (left, right) = (bounds[0].left - 0.5, bounds[0].right + 0.5);
+        assert_eq!(chapter.select((right, middle), (left, middle)), bold);
+        let everything = chapter.select((-9.0, -9.0), (900.0, 9000.0));
+        assert_eq!(chapter.copy(everything), all_of(&chapter));
+    }
+}
+
+fn all_of(chapter: &EpubChapter) -> &str {
+    chapter.copy(0..chapter.text().len())
+}
+
+#[test]
+fn comes_back_to_the_same_text() {
+    let paragraph = "<p>Some words that need many lines, and then a few more.</p>";
+    let chapter = format!(
+        "<html><body>{}<p>Before <a id='here'></a>target.</p>{}</body></html>",
+        paragraph.repeat(20),
+        paragraph.repeat(20)
+    );
+    let (mut book, mut layout) = with_chapter(&chapter, &[]);
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    let target = chapter.find("target").remove(0).start;
+    for (width, height) in [(200.0, 100.0), (500.0, 300.0), (90.0, 700.0)] {
+        (layout.width, layout.height) = (width, height);
+        chapter.set_layout(&layout).unwrap();
+        let top = chapter.text_top(target).unwrap();
+        assert_eq!(chapter.part_top("here"), Some(top));
+        let page = chapter.text_page(target);
+        let start = chapter.page_top(page).unwrap();
+        assert!(start <= top + 3.0 && top < start + height);
+        // The start of a page is text of that page.
+        for page in 0..chapter.page_count() {
+            let at = chapter.text_at(chapter.page_top(page).unwrap()).unwrap();
+            assert_eq!(chapter.text_page(at), page);
+        }
+    }
+    assert_eq!(chapter.part_top("nothing"), None);
+    assert_eq!(chapter.text_at(1e9), None);
+}
+
+#[test]
+fn finds_links_and_pictures() {
+    let chapter = "<html><body><img src='no.png' style='display:none'/>
+        <p><a href='b.xhtml#x'>A link that goes on in the next line</a> and <a name='y'>no</a></p>
+        <a href='https://example.com'><img src='../img/red.png' style='width:20px;height:30px'/>
+        </a></body></html>";
+    let (mut book, layout) = with_chapter(chapter, &[("OPS/img/red.png", &png(255))]);
+    let chapter = book.chapter(0, &layout).unwrap();
+    let links = chapter.links();
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0].reference, "b.xhtml#x");
+    assert_eq!(links[0].bounds.len(), 2);
+    assert!(links[0].bounds[0].bottom <= links[0].bounds[1].top);
+    assert!(links[0].bounds.iter().all(|line| line.right <= 200.0));
+    let pictures = chapter.pictures();
+    assert_eq!((pictures.len(), pictures[0]), (2, None));
+    assert_eq!(links[1].bounds, [pictures[1].unwrap()]);
+}
+
+#[test]
+fn draws_marks_over_the_text() {
+    let chapter = "<html><body><p>One two three</p></body></html>";
+    let (mut book, mut layout) = with_chapter(chapter, &[]);
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    let range = chapter.find("two").remove(0);
+    chapter.set_marks(&[EpubMark {
+        range: range.clone(),
+        paper: [255, 220, 0],
+        ink: [0, 0, 90],
+    }]);
+    for paper in [[255; 3], [20, 20, 20]] {
+        layout.style = EpubStyle::Reader(ReaderStyle {
+            paper,
+            ink: [128, 128, 128],
+            ..ReaderStyle::default()
+        });
+        chapter.set_layout(&layout).unwrap();
+        let bounds = chapter.bounds(range.clone())[0];
+        let image = chapter.draw(0.0, 100.0).unwrap();
+        let (left, top) = (bounds.left.ceil() as u32, bounds.top.ceil() as u32);
+        assert_eq!(pixel(&image, left + 1, top + 1), [255, 220, 0]);
+        assert_eq!(pixel(&image, left - 3, top + 1), paper);
+        let middle = f32::midpoint(bounds.top, bounds.bottom) as u32;
+        let row = (left..bounds.right as u32).map(|x| pixel(&image, x, middle + 1));
+        assert!(row.into_iter().any(|color| color[0] < 60));
+        // The same in its page.
+        let page = chapter.draw_page(0).unwrap();
+        assert_eq!(pixel(&page, left + 1, top + 1), [255, 220, 0]);
+    }
 }

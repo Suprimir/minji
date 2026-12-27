@@ -5,6 +5,7 @@
 use std::{
     collections::HashMap,
     fmt::Write,
+    ops::Range,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -23,8 +24,9 @@ use blitz_traits::{
 use super::{
     initials,
     pages::{self, Breaks, Page},
+    text::{Lines, Text},
 };
-use crate::{Error, Image, image::MAX_PIXELS, xml};
+use crate::{Error, Image, Rect, image::MAX_PIXELS, xml};
 
 /// The address that stands for the root of the book.
 const ROOT: &str = "epub://book/";
@@ -193,6 +195,30 @@ pub struct EpubChapter {
     initials: String,
     breaks: HashMap<NodeId, Breaks>,
     pages: Vec<Page>,
+    text: Text,
+    lines: Lines,
+    /// With the place of each one.
+    marks: Vec<(EpubMark, Vec<Rect>)>,
+}
+
+/// A part of the text with other colors, as when it is highlighted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EpubMark {
+    /// In bytes of [`EpubChapter::text`].
+    pub range: Range<usize>,
+    /// Red, green and blue.
+    pub paper: [u8; 3],
+    pub ink: [u8; 3],
+}
+
+/// A link of a chapter.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct EpubLink {
+    /// As the book has it. [`Epub::link`](crate::Epub::link) says where it goes.
+    pub reference: String,
+    /// Usually one for each line.
+    pub bounds: Vec<Rect>,
 }
 
 /// The files that Blitz asks for wait here, because the book can only be read from
@@ -266,6 +292,9 @@ impl EpubChapter {
             initials: String::new(),
             breaks: HashMap::new(),
             pages: Vec::new(),
+            text: Text::default(),
+            lines: Lines::default(),
+            marks: Vec::new(),
         };
         let (mut files, mut size) = (0, 0);
         let mut is_placed = false;
@@ -310,7 +339,9 @@ impl EpubChapter {
                 }
             }
         }
+        chapter.text = Text::read(&chapter.document, chapter.style);
         chapter.cut();
+        chapter.text.show(&chapter.lines);
         Ok(chapter)
     }
 
@@ -329,6 +360,11 @@ impl EpubChapter {
     fn cut(&mut self) {
         let height = (self.layout.height - 2.0 * EDGE).max(1.0);
         self.pages = pages::cut(&self.document, &self.breaks, EDGE, height, EDGE);
+        self.lines = Lines::read(&self.document, &self.text);
+        for (mark, bounds) in &mut self.marks {
+            let range = mark.range.clone();
+            *bounds = self.lines.bounds(&self.document, &self.text, range);
+        }
     }
 
     pub fn layout(&self) -> &EpubLayout {
@@ -370,6 +406,108 @@ impl EpubChapter {
     pub fn page_at(&self, top: f32) -> usize {
         let next = self.pages.partition_point(|page| page.top <= top);
         next.saturating_sub(1)
+    }
+
+    /// The place of the strip at the upper border of the image of a page. Adding it to a
+    /// height in the page gives the same one in the strip.
+    pub fn page_origin(&self, page: usize) -> Option<f32> {
+        self.page_top(page).map(|top| top - EDGE)
+    }
+
+    /// All the text of the chapter as the file has it, also what is not seen. Places in
+    /// it do not change with the layout.
+    pub fn text(&self) -> &str {
+        &self.text.raw
+    }
+
+    /// From bytes of [`text`](Self::text) to UTF-16 units, which is how browsers count.
+    pub fn utf16_at(&self, at: usize) -> usize {
+        self.text.utf16_at(at)
+    }
+
+    /// The opposite of [`utf16_at`](Self::utf16_at).
+    pub fn byte_at(&self, at: usize) -> usize {
+        self.text.byte_at(at)
+    }
+
+    /// Every place where `query` is, as ranges of [`text`](Self::text). It ignores
+    /// capital letters, accents, line breaks and what is hidden.
+    pub fn find(&self, query: &str) -> Vec<Range<usize>> {
+        self.text.find(query)
+    }
+
+    /// A part of the text as it is read, with a line for each paragraph.
+    pub fn copy(&self, range: Range<usize>) -> &str {
+        self.text.copy(range)
+    }
+
+    /// The rectangles of the strip that cover a range of [`text`](Self::text): usually
+    /// one for each line.
+    pub fn bounds(&self, range: Range<usize>) -> Vec<Rect> {
+        self.lines.bounds(&self.document, &self.text, range)
+    }
+
+    /// The word at a point of the strip, if there is one.
+    pub fn word_at(&self, x: f32, y: f32) -> Option<Range<usize>> {
+        self.lines.word_at(&self.document, &self.text, (x, y))
+    }
+
+    /// The text between two points of the strip, as when dragging the pointer from one
+    /// to the other. A point outside of the text uses the closest letter.
+    pub fn select(&self, from: (f32, f32), to: (f32, f32)) -> Range<usize> {
+        let at = |point| self.lines.offset_at(&self.document, &self.text, point);
+        let (from, to) = (at(from), at(to));
+        from.min(to)..from.max(to)
+    }
+
+    /// The first text under a place of the strip. It can be saved to come back later,
+    /// even with another layout.
+    pub fn text_at(&self, top: f32) -> Option<usize> {
+        self.lines.text_under(&self.document, &self.text, top)
+    }
+
+    /// Where a place of the text is in the strip.
+    pub fn text_top(&self, at: usize) -> Option<f32> {
+        let letter = self.lines.letter(&self.document, &self.text, at)?;
+        Some(letter.top)
+    }
+
+    /// The page with a place of the text.
+    pub fn text_page(&self, at: usize) -> usize {
+        let letter = self.lines.letter(&self.document, &self.text, at);
+        letter.map_or(0, |letter| {
+            self.page_at(f32::midpoint(letter.top, letter.bottom))
+        })
+    }
+
+    /// Where the element with an `id` is in the strip, as in
+    /// [`EpubPlace::part`](crate::EpubPlace::part).
+    pub fn part_top(&self, part: &str) -> Option<f32> {
+        self.lines.name(&self.document, &self.text, part)
+    }
+
+    pub fn links(&self) -> Vec<EpubLink> {
+        let links = self.lines.links(&self.document, &self.text);
+        links
+            .filter(|(_, bounds)| !bounds.is_empty())
+            .map(|(reference, bounds)| EpubLink {
+                reference: reference.to_owned(),
+                bounds,
+            })
+            .collect()
+    }
+
+    /// Where the pictures are, in the order of the chapter. Those that are not seen are
+    /// there without a place, so the number of each one does not change.
+    pub fn pictures(&self) -> Vec<Option<Rect>> {
+        self.lines.pictures(&self.text)
+    }
+
+    /// Changes the parts of the text drawn with other colors. The last ones go over
+    /// the others.
+    pub fn set_marks(&mut self, marks: &[EpubMark]) {
+        let place = |mark: &EpubMark| (mark.clone(), self.bounds(mark.range.clone()));
+        self.marks = marks.iter().map(place).collect();
     }
 
     /// Draws a page, with the size of the layout.
@@ -415,7 +553,7 @@ impl EpubChapter {
         }
         let [red, green, blue] = self.layout.paper();
         let scale = f64::from(self.layout.scale);
-        guard(|| {
+        let mut rgba = guard(|| {
             let document: &mut BaseDocument = &mut self.document;
             document.set_viewport_scroll(blitz_dom::Point {
                 x: 0.0,
@@ -438,7 +576,47 @@ impl EpubChapter {
                 width,
                 height,
             ))
-        })
+        })?;
+        for (mark, bounds) in &self.marks {
+            for bounds in bounds {
+                paint_mark(&mut rgba, width, mark, *bounds, self.layout.scale, top);
+            }
+        }
+        Ok(rgba)
+    }
+}
+
+/// Changes the colors of a rectangle of the image. The most common color there is the
+/// paper, and the most different one the ink.
+fn paint_mark(rgba: &mut [u8], width: u32, mark: &EpubMark, bounds: Rect, scale: f32, top: f32) {
+    let width = width as usize;
+    let pixels = rgba.as_chunks_mut::<4>().0;
+    let height = pixels.len() / width.max(1);
+    let place = |at: f32, limit: usize| (at.round().max(0.0) as usize).min(limit);
+    let left = place(bounds.left * scale, width);
+    let right = place(bounds.right * scale, width).max(left);
+    let rows = place(bounds.top * scale - top, height)..place(bounds.bottom * scale - top, height);
+    let mut counts: HashMap<[u8; 4], usize> = HashMap::new();
+    for row in rows.clone() {
+        for pixel in &pixels[row * width + left..row * width + right] {
+            *counts.entry(*pixel).or_default() += 1;
+        }
+    }
+    let common = counts.iter().max_by_key(|&(pixel, count)| (count, pixel));
+    let Some((&paper, _)) = common else { return };
+    let distance = |pixel: &[u8; 4]| -> u32 {
+        let sides = pixel.iter().zip(&paper);
+        sides.map(|(&a, &b)| u32::from(a.abs_diff(b))).sum()
+    };
+    let farthest = counts.keys().map(distance).max().unwrap_or(0).max(1);
+    for row in rows {
+        for pixel in &mut pixels[row * width + left..row * width + right] {
+            let part = distance(pixel);
+            for (side, (&paper, &ink)) in pixel.iter_mut().zip(mark.paper.iter().zip(&mark.ink)) {
+                let mixed = u32::from(paper) * (farthest - part) + u32::from(ink) * part;
+                *side = (mixed / farthest) as u8;
+            }
+        }
     }
 }
 

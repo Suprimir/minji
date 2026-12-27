@@ -1383,6 +1383,7 @@ dependencies = [
  "hayro",
  "image",
  "kurbo",
+ "parley",
  "peniko",
  "quick-xml",
  "sha1",

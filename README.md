@@ -8,8 +8,8 @@ same way on Linux, Windows and macOS. It is being built for
 with PNG, JPEG, WebP and GIF pages. It also draws PDF documents, finds and selects
 their text, and reads their contents and links. Of EPUB books it reads the title,
 author, chapters, contents and cover, and draws each chapter in pages or as one long
-strip: it does not search or select their text yet, nor draw books with a fixed
-design or vertical text well. It does not open CBR files.
+strip, with search, selection, highlights and links. It does not draw books with a
+fixed design, vertical text or mathematical formulas well yet. It does not open CBR files.
 
 A damaged PDF or EPUB can still take too much time or memory. Open files that you do not
 trust in a separate process with limits.
@@ -26,6 +26,8 @@ cargo run --release -- book.epub              # title, author and chapters
 cargo run --release -- book.epub --contents
 cargo run --release -- book.epub --cover cover.png
 cargo run --release -- book.epub 3 page.png   # the first page of the third chapter
+cargo run --release -- book.epub --text 3
+cargo run --release -- book.epub --find "two words"
 ```
 
 See the [plan](docs/plan.md) for what comes next.

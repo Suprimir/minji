@@ -23,8 +23,8 @@ const USAGE: &str = "Usage:
   minji FILE                  show what the file is
   minji FILE PAGE OUTPUT.png  save a page, or the first one of an EPUB chapter
   minji FILE --cover OUTPUT.png  save the cover of an EPUB as a new image
-  minji FILE --text PAGE      show the text of a PDF page
-  minji FILE --find WORDS     search in a PDF
+  minji FILE --text PAGE      show the text of a PDF page or an EPUB chapter
+  minji FILE --find WORDS     search in a PDF or an EPUB
   minji FILE --contents       show the contents of a PDF or an EPUB
   minji FILE --links PAGE     show where the links of a PDF page go";
 
@@ -149,6 +149,11 @@ fn open_pdf(path: &Path) -> Result<Pdf, Box<dyn Error>> {
 }
 
 fn show_text(path: &Path, page: usize) -> Result<(), Box<dyn Error>> {
+    if detect(path)? == Format::Epub {
+        let chapter = Epub::open(path)?.chapter(page - 1, &EpubLayout::default())?;
+        println!("{}", chapter.copy(0..chapter.text().len()));
+        return Ok(());
+    }
     println!("{}", open_pdf(path)?.text(page - 1)?.text());
     Ok(())
 }
@@ -203,8 +208,43 @@ fn show_links(path: &Path, page: usize) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Shows the paragraph of each result, with its chapter.
+fn find_in_epub(path: &Path, words: &str) -> Result<(), Box<dyn Error>> {
+    let mut book = Epub::open(path)?;
+    let mut count = 0;
+    for number in 0..book.chapter_count() {
+        let chapter = book.chapter(number, &EpubLayout::default())?;
+        for found in chapter.find(words) {
+            count += 1;
+            let before = chapter.copy(0..found.start).lines().last();
+            let after = chapter.copy(found.start..chapter.text().len());
+            println!(
+                "Chapter {}: …{} {}…",
+                number + 1,
+                last_words(before.unwrap_or_default()),
+                after
+                    .chars()
+                    .take(60)
+                    .collect::<String>()
+                    .replace('\n', " ")
+            );
+        }
+    }
+    println!("Results: {count}");
+    Ok(())
+}
+
+/// The end of a text, to know what is around a result.
+fn last_words(text: &str) -> &str {
+    let start = text.char_indices().rev().nth(30).map_or(0, |(at, _)| at);
+    &text[start..]
+}
+
 /// Shows the line of each result, with its page and its place in points.
 fn find(path: &Path, words: &str) -> Result<(), Box<dyn Error>> {
+    if detect(path)? == Format::Epub {
+        return find_in_epub(path, words);
+    }
     let pdf = open_pdf(path)?;
     let mut count = 0;
     for number in 0..pdf.page_count() {

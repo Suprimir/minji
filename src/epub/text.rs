@@ -1,0 +1,595 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The text of a chapter. Places in it count all the text of the body as the file has
+//! it, with its line breaks and what is not seen. They do not depend on the layout, so
+//! they can be saved.
+
+use std::{collections::HashMap, ops::Range};
+
+use blitz_dom::{
+    BaseDocument, Node, NodeData, NodeId, local_name,
+    node::{Affinity, TextLayout},
+};
+use parley::layout::{Cluster, ClusterSide};
+
+use super::pages::places;
+use crate::{
+    Rect,
+    search::{self, is_cjk},
+};
+
+/// These start a line of text even if they are not blocks.
+const LINES: [&str; 6] = ["br", "td", "th", "tr", "li", "hr"];
+
+/// Blitz knows nodes by this number in its layouts.
+type Layout = TextLayout;
+
+/// The text of the chapter, which does not change with the layout.
+#[derive(Default)]
+pub(super) struct Text {
+    pub raw: String,
+    parts: Vec<Part>,
+    by_node: HashMap<NodeId, usize>,
+    /// The text as it is read: without what is hidden, with one space between words
+    /// and a line break between paragraphs.
+    shown: String,
+    /// Where each piece of `shown` starts, there and in `raw`.
+    origins: Vec<(usize, usize)>,
+    links: Vec<Link>,
+    pictures: Vec<NodeId>,
+    /// Elements with a name, and the text at their start.
+    names: HashMap<String, (NodeId, usize)>,
+}
+
+/// The text between two tags.
+struct Part {
+    node: NodeId,
+    start: usize,
+    /// The same in UTF-16.
+    start_16: usize,
+    size: usize,
+    starts_line: bool,
+    keeps_spaces: bool,
+}
+
+struct Link {
+    reference: String,
+    range: Range<usize>,
+    pictures: Vec<NodeId>,
+}
+
+/// Where the text is with the present layout.
+#[derive(Default)]
+pub(super) struct Lines {
+    blocks: Vec<Block>,
+    /// The block of each part of the text.
+    of_parts: Vec<Option<usize>>,
+    boxes: HashMap<NodeId, Rect>,
+}
+
+struct Block {
+    node: NodeId,
+    /// Where its lines start.
+    left: f32,
+    top: f32,
+    bounds: Rect,
+}
+
+enum Step {
+    Enter(NodeId),
+    Leave(NodeId),
+}
+
+impl Text {
+    /// `ours` is an element that is not of the book.
+    pub fn read(document: &BaseDocument, ours: NodeId) -> Self {
+        let mut text = Self::default();
+        let body = document.query_selector("body").ok().flatten();
+        let Some(body) = body.or(document.try_root_element().map(|root| root.id)) else {
+            return text;
+        };
+        let mut size_16 = 0;
+        let mut starts_line = true;
+        let mut preformatted = 0;
+        let mut open_links = Vec::new();
+        let mut steps = vec![Step::Enter(body)];
+        while let Some(step) = steps.pop() {
+            let (Step::Enter(id) | Step::Leave(id)) = step;
+            let Some(node) = document.get_node(id).filter(|_| id != ours) else {
+                continue;
+            };
+            if let NodeData::Text(data) = &node.data {
+                let content = &data.content;
+                text.by_node.insert(id, text.parts.len());
+                text.parts.push(Part {
+                    node: id,
+                    start: text.raw.len(),
+                    start_16: size_16,
+                    size: content.len(),
+                    starts_line: std::mem::take(&mut starts_line),
+                    keeps_spaces: preformatted > 0,
+                });
+                text.raw.push_str(content);
+                size_16 += content.encode_utf16().count();
+                continue;
+            }
+            let Some(element) = node.element_data() else {
+                continue;
+            };
+            let name = &*element.name.local;
+            starts_line |= LINES.contains(&name) || node.is_or_contains_block();
+            let at = text.raw.len();
+            if let Step::Leave(_) = step {
+                preformatted -= usize::from(name == "pre");
+                if name == "a"
+                    && element.attr(local_name!("href")).is_some()
+                    && let Some(link) = open_links.pop()
+                {
+                    let link: &mut Link = &mut text.links[link];
+                    link.range.end = at;
+                }
+                continue;
+            }
+            preformatted += usize::from(name == "pre");
+            for key in [local_name!("id"), local_name!("name")] {
+                if let Some(name) = element.attr(key) {
+                    text.names.entry(name.to_owned()).or_insert((id, at));
+                }
+            }
+            if name == "a"
+                && let Some(reference) = element.attr(local_name!("href"))
+            {
+                open_links.push(text.links.len());
+                text.links.push(Link {
+                    reference: reference.to_owned(),
+                    range: at..at,
+                    pictures: Vec::new(),
+                });
+            }
+            if name == "img" || name == "svg" {
+                text.pictures.push(id);
+                if let Some(&link) = open_links.last() {
+                    text.links[link].pictures.push(id);
+                }
+            }
+            steps.push(Step::Leave(id));
+            steps.extend(node.children.iter().rev().map(|&child| Step::Enter(child)));
+        }
+        text
+    }
+
+    /// Prepares the text as it is read. `lines` says what is hidden.
+    pub fn show(&mut self, lines: &Lines) {
+        let mut starts_line = false;
+        let mut pieces = Vec::new();
+        for (part, block) in self.parts.iter().zip(&lines.of_parts) {
+            starts_line |= part.starts_line;
+            if block.is_none() {
+                continue;
+            }
+            for (at, c) in self.raw[part.start..part.start + part.size].char_indices() {
+                pieces.push((part.start + at, c, part.keeps_spaces, starts_line));
+                if !c.is_whitespace() || part.keeps_spaces {
+                    starts_line = false;
+                }
+            }
+        }
+        for (at, c, keeps_spaces, starts_line) in pieces {
+            // A soft hyphen only says where the word could be cut.
+            if c == '\u{ad}' {
+                continue;
+            }
+            let last = self.shown.chars().next_back();
+            let is_apart = last.is_none_or(char::is_whitespace);
+            if c.is_whitespace() && !keeps_spaces {
+                if !is_apart && !starts_line {
+                    self.push(' ', at);
+                }
+                continue;
+            }
+            if starts_line && last.is_some_and(|last| last != '\n') {
+                self.push('\n', at);
+            }
+            self.push(c, at);
+        }
+    }
+
+    fn push(&mut self, c: char, at: usize) {
+        let place = self.shown.len();
+        let follows = |&(shown, raw): &(usize, usize)| place - shown == at - raw;
+        if !self.origins.last().is_some_and(follows) {
+            self.origins.push((place, at));
+        }
+        self.shown.push(c);
+    }
+
+    /// From a place in `shown` to the same one in `raw`.
+    fn raw_at(&self, shown: usize) -> usize {
+        let next = self.origins.partition_point(|origin| origin.0 <= shown);
+        let origin = next.checked_sub(1).map(|at| self.origins[at]);
+        origin.map_or(0, |(start, raw)| raw + shown - start)
+    }
+
+    /// The opposite: what is not shown is at the start of what follows.
+    fn shown_at(&self, raw: usize) -> usize {
+        let next = self.origins.partition_point(|origin| origin.1 <= raw);
+        let end = self
+            .origins
+            .get(next)
+            .map_or(self.shown.len(), |next| next.0);
+        let origin = next.checked_sub(1).map(|at| self.origins[at]);
+        origin.map_or(0, |(shown, start)| (shown + raw - start).min(end))
+    }
+
+    pub fn find(&self, query: &str) -> Vec<Range<usize>> {
+        search::find(&self.shown, query)
+            .into_iter()
+            .map(|found| self.raw_at(found.start)..self.raw_at(found.end - 1) + 1)
+            .collect()
+    }
+
+    pub fn copy(&self, range: Range<usize>) -> &str {
+        let shown = self.shown_at(range.start)..self.shown_at(range.end);
+        self.shown.get(shown).unwrap_or_default().trim()
+    }
+
+    pub fn utf16_at(&self, at: usize) -> usize {
+        let next = self.parts.partition_point(|part| part.start <= at);
+        let Some(part) = next.checked_sub(1).map(|part| &self.parts[part]) else {
+            return 0;
+        };
+        let content = &self.raw[part.start..part.start + part.size];
+        let before = content
+            .char_indices()
+            .take_while(|(place, _)| part.start + place < at);
+        part.start_16 + before.map(|(_, c)| c.len_utf16()).sum::<usize>()
+    }
+
+    pub fn byte_at(&self, at: usize) -> usize {
+        let next = self.parts.partition_point(|part| part.start_16 <= at);
+        let Some(part) = next.checked_sub(1).map(|part| &self.parts[part]) else {
+            return 0;
+        };
+        let content = &self.raw[part.start..part.start + part.size];
+        let mut place = part.start_16;
+        for (size, c) in content.char_indices() {
+            if place >= at {
+                return part.start + size;
+            }
+            place += c.len_utf16();
+        }
+        part.start + part.size
+    }
+
+    /// The first letter that is seen from a place on.
+    fn letter_from(&self, at: usize) -> Option<Range<usize>> {
+        let start = self.shown_at(at);
+        let rest = self.shown.get(start..)?;
+        let (before, c) = rest.char_indices().find(|(_, c)| !c.is_whitespace())?;
+        let raw = self.raw_at(start + before);
+        Some(raw..raw + c.len_utf8())
+    }
+}
+
+impl Lines {
+    pub fn read(document: &BaseDocument, text: &Text) -> Self {
+        let mut lines = Self::default();
+        let mut of_nodes = HashMap::new();
+        for place in places(document) {
+            let Some(node) = document.get_node(place.node) else {
+                continue;
+            };
+            let layout = node.final_layout();
+            let bounds = Rect {
+                left: place.left,
+                top: place.top,
+                right: place.left + layout.size.width,
+                bottom: place.top + layout.size.height,
+            };
+            if layout.size.height > 0.0 {
+                lines.boxes.insert(place.node, bounds);
+            }
+            if let Some(text) = text_of(node) {
+                let offset = text.content_box_subpixel_offset;
+                of_nodes.insert(place.node, lines.blocks.len());
+                lines.blocks.push(Block {
+                    node: place.node,
+                    left: place.left + layout.border.left + layout.padding.left + offset.x,
+                    top: place.top
+                        + layout.border.top
+                        + layout.padding.top
+                        + text.block_offset
+                        + offset.y,
+                    bounds,
+                });
+            }
+        }
+        // The block of a part is one of the elements around it.
+        let block_of = |part: &Part| {
+            let mut next = Some(part.node);
+            while let Some(id) = next {
+                if let Some(&block) = of_nodes.get(&id) {
+                    let text = document.get_node(id).and_then(text_of)?;
+                    if text.offset_map.layout_range(part.node.as_u64()).is_some() {
+                        return Some(block);
+                    }
+                }
+                let node = document.get_node(id)?;
+                next = node.layout_parent.get().or(node.parent);
+            }
+            None
+        };
+        lines.of_parts = text.parts.iter().map(block_of).collect();
+        lines
+    }
+
+    /// The rectangles around a range of the text: usually one for each line.
+    pub fn bounds(&self, document: &BaseDocument, text: &Text, range: Range<usize>) -> Vec<Rect> {
+        let mut found: Vec<((usize, usize), Rect)> = Vec::new();
+        let mut space = None;
+        let first = text
+            .parts
+            .partition_point(|part| part.start + part.size <= range.start);
+        for (part, block) in text.parts.iter().zip(&self.of_parts).skip(first) {
+            if part.start >= range.end {
+                break;
+            }
+            let Some(number) = *block else { continue };
+            let block = &self.blocks[number];
+            let Some(lines) = document.get_node(block.node).and_then(text_of) else {
+                continue;
+            };
+            let place = |at: usize| {
+                let inside = at.clamp(part.start, part.start + part.size) - part.start;
+                lines.offset_map.layout_offset(part.node.as_u64(), inside)
+            };
+            let (Some(mut at), Some(end)) = (place(range.start), place(range.end)) else {
+                continue;
+            };
+            let scale = document.viewport().scale();
+            while at < end {
+                let Some(cluster) = Cluster::from_byte_index(&lines.layout, at) else {
+                    break;
+                };
+                let letters = cluster.text_range();
+                at = letters.end.max(at + 1);
+                let c = lines.text.get(letters).unwrap_or_default();
+                let line = (number, cluster.path().line_index());
+                // The space at the end of a line can go out of the margin.
+                if c.trim().is_empty() {
+                    space = block.cluster(&cluster, scale).map(|bounds| (line, bounds));
+                    continue;
+                }
+                let Some(bounds) = block.cluster(&cluster, scale) else {
+                    continue;
+                };
+                if let Some((of, space)) = space.take()
+                    && let Some((last, all)) = found.last_mut()
+                    && *last == line
+                    && of == line
+                {
+                    *all = all.union(space);
+                }
+                match found.last_mut() {
+                    // In a line that mixes directions they can be apart.
+                    Some((last, all))
+                        if *last == line
+                            && bounds.left <= all.right + 1.0
+                            && bounds.right >= all.left - 1.0 =>
+                    {
+                        *all = all.union(bounds);
+                    }
+                    _ => found.push((line, bounds)),
+                }
+            }
+        }
+        // Lines that are very close would overlap.
+        for at in 1..found.len() {
+            let ((block, line), next) = found[at];
+            let ((last_block, last_line), last) = found[at - 1];
+            if block == last_block && line == last_line + 1 && last.bottom > next.top {
+                let middle = f32::midpoint(last.bottom, next.top);
+                found[at - 1].1.bottom = middle;
+                found[at].1.top = middle;
+            }
+        }
+        found.into_iter().map(|(_, bounds)| bounds).collect()
+    }
+
+    /// The letter closest to a point, and whether the point is over it.
+    fn closest<'a>(
+        &self,
+        document: &'a BaseDocument,
+        (x, y): (f32, f32),
+    ) -> Option<(
+        &'a Layout,
+        Cluster<'a, blitz_dom::node::TextBrush>,
+        ClusterSide,
+        bool,
+    )> {
+        let scale = document.viewport().scale();
+        let distance = |block: &Block| {
+            let (across, down) = block.bounds.distance(x, y);
+            across + down * 4.0
+        };
+        let area = |block: &Block| {
+            (block.bounds.right - block.bounds.left) * (block.bounds.bottom - block.bounds.top)
+        };
+        let has_text = |block: &&Block| {
+            let text = document.get_node(block.node).and_then(text_of);
+            text.is_some_and(|text| !text.text.trim().is_empty())
+        };
+        // A box can be inside of another one.
+        let block = self.blocks.iter().filter(has_text).min_by(|a, b| {
+            distance(a)
+                .total_cmp(&distance(b))
+                .then(area(a).total_cmp(&area(b)))
+        })?;
+        let text = document.get_node(block.node).and_then(text_of)?;
+        let inside = ((x - block.left) * scale, (y - block.top) * scale);
+        let (cluster, side) = Cluster::from_point(&text.layout, inside.0, inside.1)?;
+        let line = cluster.line();
+        let line = line.metrics();
+        let bounds = block.cluster(&cluster, scale)?;
+        let is_over = (bounds.left..=bounds.right).contains(&x)
+            && (line.block_min_coord..=line.block_max_coord).contains(&inside.1);
+        Some((text, cluster, side, is_over))
+    }
+
+    /// The place in the text closest to a point.
+    pub fn offset_at(&self, document: &BaseDocument, text: &Text, point: (f32, f32)) -> usize {
+        let Some((lines, cluster, side, _)) = self.closest(document, point) else {
+            return 0;
+        };
+        let range = cluster.text_range();
+        let is_before = (side == ClusterSide::Left) != cluster.is_rtl();
+        let (at, affinity) = if is_before {
+            (range.start, Affinity::Downstream)
+        } else {
+            (range.end, Affinity::Upstream)
+        };
+        text.origin(lines, at, affinity).unwrap_or(0)
+    }
+
+    pub fn word_at(
+        &self,
+        document: &BaseDocument,
+        text: &Text,
+        point: (f32, f32),
+    ) -> Option<Range<usize>> {
+        let (lines, cluster, _, is_over) = self.closest(document, point)?;
+        let range = cluster.text_range();
+        let c = lines.text.get(range.clone())?.chars().next()?;
+        if !is_over || !is_letter(c) {
+            return None;
+        }
+        let is_joined = |c: char| is_letter(c) && !is_cjk(c);
+        let (mut start, mut end) = (range.start, range.end);
+        if is_joined(c) {
+            let before = lines.text[..start].chars().rev();
+            start -= before
+                .take_while(|&c| is_joined(c))
+                .map(char::len_utf8)
+                .sum::<usize>();
+            let after = lines.text[end..].chars();
+            end += after
+                .take_while(|&c| is_joined(c))
+                .map(char::len_utf8)
+                .sum::<usize>();
+        }
+        let start = text.origin(lines, start, Affinity::Downstream)?;
+        let end = text.origin(lines, end, Affinity::Upstream)?;
+        (start < end).then_some(start..end)
+    }
+
+    /// Where the first letter from a place on is.
+    pub fn letter(&self, document: &BaseDocument, text: &Text, at: usize) -> Option<Rect> {
+        let letter = text.letter_from(at)?;
+        self.bounds(document, text, letter).first().copied()
+    }
+
+    /// The first text, in the order of the chapter, that is under a place.
+    pub fn text_under(&self, document: &BaseDocument, text: &Text, top: f32) -> Option<usize> {
+        let scale = document.viewport().scale();
+        for (part, block) in text.parts.iter().zip(&self.of_parts) {
+            let content = &text.raw[part.start..part.start + part.size];
+            let Some(block) = block.map(|block| &self.blocks[block]) else {
+                continue;
+            };
+            if block.bounds.bottom <= top || content.trim().is_empty() {
+                continue;
+            }
+            let lines = document.get_node(block.node).and_then(text_of)?;
+            let Some(range) = lines.offset_map.layout_range(part.node.as_u64()) else {
+                continue;
+            };
+            let line = lines.layout.lines().find(|line| {
+                line.text_range().end > range.start
+                    && block.top + line.metrics().block_max_coord / scale > top + 1.0
+            });
+            let Some(start) = line.map(|line| line.text_range().start.max(range.start)) else {
+                continue;
+            };
+            if start < range.end {
+                let at = text.origin(lines, start, Affinity::Downstream)?;
+                return text.letter_from(at).map(|letter| letter.start);
+            }
+        }
+        None
+    }
+
+    pub fn links<'a>(
+        &'a self,
+        document: &'a BaseDocument,
+        text: &'a Text,
+    ) -> impl Iterator<Item = (&'a str, Vec<Rect>)> {
+        text.links.iter().map(|link| {
+            let mut bounds = self.bounds(document, text, link.range.clone());
+            let pictures = link.pictures.iter();
+            bounds.extend(pictures.filter_map(|picture| self.boxes.get(picture)));
+            (link.reference.as_str(), bounds)
+        })
+    }
+
+    /// In the order of the chapter, with nothing for those that are not seen.
+    pub fn pictures(&self, text: &Text) -> Vec<Option<Rect>> {
+        let bounds = |picture| self.boxes.get(picture).copied();
+        text.pictures.iter().map(bounds).collect()
+    }
+
+    /// Where an element with a name starts.
+    pub fn name(&self, document: &BaseDocument, text: &Text, name: &str) -> Option<f32> {
+        let (node, at) = text.names.get(name)?;
+        let bounds = self.boxes.get(node).copied();
+        let bounds = bounds.or_else(|| self.letter(document, text, *at))?;
+        Some(bounds.top)
+    }
+}
+
+impl Block {
+    fn cluster(
+        &self,
+        cluster: &Cluster<'_, blitz_dom::node::TextBrush>,
+        scale: f32,
+    ) -> Option<Rect> {
+        let left = cluster.visual_offset()?;
+        let run = cluster.run();
+        let font = run.font_metrics();
+        let baseline = cluster.line().metrics().baseline;
+        Some(Rect {
+            left: self.left + left / scale,
+            top: self.top + (baseline - font.ascent) / scale,
+            right: self.left + (left + cluster.advance()) / scale,
+            bottom: self.top + (baseline + font.descent) / scale,
+        })
+    }
+}
+
+impl Text {
+    /// From a place in the text of a block to the same one here.
+    fn origin(&self, lines: &Layout, at: usize, affinity: Affinity) -> Option<usize> {
+        let place = |affinity| {
+            let (node, inside) = lines.offset_map.source_position(at, affinity)?;
+            let part = *self.by_node.get(&NodeId::from_u64(node))?;
+            Some(self.parts[part].start + inside)
+        };
+        let other = match affinity {
+            Affinity::Upstream => Affinity::Downstream,
+            Affinity::Downstream => Affinity::Upstream,
+        };
+        place(affinity).or_else(|| place(other))
+    }
+}
+
+fn text_of(node: &Node) -> Option<&Layout> {
+    node.element_data()?.inline_layout_data.as_deref()
+}
+
+/// Also what is inside of a word, as in `don’t` or `well-known`.
+fn is_letter(c: char) -> bool {
+    c.is_alphanumeric()
+        || unicode_normalization::char::is_combining_mark(c)
+        || ['’', '\'', '-', '\u{ad}'].contains(&c)
+}
