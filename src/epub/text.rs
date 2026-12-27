@@ -18,6 +18,8 @@ use super::{
     drawing::{self, Letter},
     hyphens::{Added, Hyphen},
     pages::places,
+    ruby::Reading,
+    vertical::Turn,
 };
 use crate::{
     Rect,
@@ -58,6 +60,8 @@ struct Part {
     keeps_spaces: bool,
     /// The soft hyphens that the document has and the book does not.
     added: Added,
+    /// It is the reading of other letters, which is not read with them.
+    is_reading: bool,
 }
 
 struct Link {
@@ -76,6 +80,16 @@ pub(super) struct Lines {
     /// The text inside of vector pictures, in the order of the chapter.
     drawn: Vec<Letter>,
     pub hyphens: Vec<Hyphen>,
+    pub readings: Vec<Placed>,
+}
+
+/// A reading in its place.
+pub(super) struct Placed {
+    pub node: NodeId,
+    /// Where its text starts.
+    pub start: (f32, f32),
+    /// The height of the middle of its letters.
+    pub middle: f32,
 }
 
 struct Block {
@@ -112,6 +126,7 @@ impl Text {
         let mut size_16 = 0;
         let mut starts_line = true;
         let mut preformatted = 0;
+        let mut readings = 0;
         let mut open_links = Vec::new();
         let mut steps = vec![Step::Enter(body)];
         while let Some(step) = steps.pop() {
@@ -131,6 +146,7 @@ impl Text {
                     starts_line: std::mem::take(&mut starts_line),
                     keeps_spaces: preformatted > 0,
                     added,
+                    is_reading: readings > 0,
                 });
                 text.raw.push_str(content);
                 size_16 += content.encode_utf16().count();
@@ -140,13 +156,16 @@ impl Text {
                 continue;
             };
             let name = &*element.name.local;
-            starts_line |= LINES.contains(&name) || node.is_or_contains_block();
+            starts_line |= LINES.contains(&name)
+                || name != "rt" && name != "ruby" && node.is_or_contains_block();
             // In a vector picture each line can be apart without a space between.
             let is_apart = || text.raw.ends_with(char::is_whitespace);
             starts_line |= name == "text"
                 || name == "tspan" && element.attr(local_name!("y")).is_some() && !is_apart();
             let at = text.raw.len();
+            let is_reading = usize::from(["rt", "rp", "rtc"].contains(&name));
             if let Step::Leave(_) = step {
+                readings -= is_reading;
                 preformatted -= usize::from(name == "pre");
                 if name == "a"
                     && element.attr(local_name!("href")).is_some()
@@ -157,6 +176,7 @@ impl Text {
                 }
                 continue;
             }
+            readings += is_reading;
             preformatted += usize::from(name == "pre");
             for key in [local_name!("id"), local_name!("name")] {
                 if let Some(name) = element.attr(key) {
@@ -207,7 +227,7 @@ impl Text {
         let mut pieces = Vec::new();
         for (part, block) in self.parts.iter().zip(&lines.of_parts) {
             starts_line |= part.starts_line;
-            if block.is_none() && lines.drawn(part.range()).is_empty() {
+            if part.is_reading || block.is_none() && lines.drawn(part.range()).is_empty() {
                 continue;
             }
             for (at, c) in self.raw[part.start..part.start + part.size].char_indices() {
@@ -337,48 +357,51 @@ impl Text {
 }
 
 impl Lines {
+    /// The elements with text, and where it starts.
+    pub fn texts(&self) -> impl Iterator<Item = (NodeId, (f32, f32))> {
+        self.blocks
+            .iter()
+            .map(|block| (block.node, (block.left, block.top)))
+    }
+
     /// `contains` says that pictures keep their proportions.
-    pub fn read(document: &BaseDocument, text: &Text, contains: bool) -> Self {
+    pub fn read(
+        document: &BaseDocument,
+        text: &Text,
+        readings: &[Reading],
+        contains: bool,
+    ) -> Self {
         let mut lines = Self::default();
+        let turn = Turn::of(document);
         let mut of_nodes = HashMap::new();
         for place in places(document) {
             let Some(node) = document.get_node(place.node) else {
                 continue;
             };
-            let layout = node.final_layout();
-            let bounds = Rect {
-                left: place.left,
-                top: place.top,
-                right: place.left + layout.size.width,
-                bottom: place.top + layout.size.height,
-            };
-            if layout.size.height > 0.0 {
+            let bounds = place.bounds;
+            if bounds.bottom > bounds.top {
                 lines.boxes.insert(place.node, bounds);
             }
             if let Some(picture) = drawing::picture(node) {
-                let (border, padding) = (&layout.border, &layout.padding);
-                let space = Rect {
-                    left: bounds.left + border.left + padding.left,
-                    top: bounds.top + border.top + padding.top,
-                    right: bounds.right - border.right - padding.right,
-                    bottom: bounds.bottom - border.bottom - padding.bottom,
-                };
                 let source = text.inside(document, place.node);
                 if !source.is_empty() {
+                    let space = turn.back(place.inside);
                     let letters = drawing::letters(picture, space, contains, &source);
-                    lines.drawn.extend(letters);
+                    lines.drawn.extend(letters.into_iter().map(|letter| Letter {
+                        bounds: turn.turned(letter.bounds),
+                        ..letter
+                    }));
                 }
             }
-            if let Some(text) = text_of(node) {
-                let offset = text.content_box_subpixel_offset;
+            let name = node.element_data().map(|element| &*element.name.local);
+            if let Some(text) = text_of(node).filter(|_| name != Some("rt")) {
+                let (mut left, mut top) = (place.inside.left, place.inside.top + text.block_offset);
+                if turn == Turn::default() {
+                    left += text.content_box_subpixel_offset.x;
+                    top += text.content_box_subpixel_offset.y;
+                    Hyphen::find(document, text, (left, top), &mut lines.hyphens);
+                }
                 of_nodes.insert(place.node, lines.blocks.len());
-                let left = place.left + layout.border.left + layout.padding.left + offset.x;
-                let top = place.top
-                    + layout.border.top
-                    + layout.padding.top
-                    + text.block_offset
-                    + offset.y;
-                Hyphen::find(document, text, (left, top), &mut lines.hyphens);
                 lines.blocks.push(Block {
                     node: place.node,
                     left,
@@ -404,7 +427,74 @@ impl Lines {
         };
         lines.of_parts = text.parts.iter().map(block_of).collect();
         lines.drawn.sort_by_key(|letter| letter.range.start);
+        let mut cells = HashMap::new();
+        let placed = readings
+            .iter()
+            .filter_map(|reading| lines.over(document, text, reading, &mut cells));
+        lines.readings = placed.collect();
         lines
+    }
+
+    /// Where the text of a reading starts, over the middle of its letters. If they are in
+    /// two lines, it goes in the one with more of them.
+    /// `cells` keeps the letters of each block, with their lines.
+    fn over(
+        &self,
+        document: &BaseDocument,
+        text: &Text,
+        reading: &Reading,
+        cells: &mut HashMap<usize, Vec<(usize, Cell)>>,
+    ) -> Option<Placed> {
+        let scale = document.viewport().scale();
+        let mut found: HashMap<(usize, usize), Cell> = HashMap::new();
+        for base in &reading.base {
+            let part = *text.by_node.get(base)?;
+            let number = self.of_parts[part]?;
+            let block = &self.blocks[number];
+            let lines = document.get_node(block.node).and_then(text_of)?;
+            let range = lines.offset_map.layout_range(base.as_u64())?;
+            let cells = cells.entry(number).or_insert_with(|| {
+                let lines = lines.layout.lines().enumerate();
+                let mut cells: Vec<_> = lines
+                    .flat_map(|(index, line)| {
+                        let letters = block.letters(&line, scale, 0..usize::MAX);
+                        letters.into_iter().map(move |cell| (index, cell))
+                    })
+                    .collect();
+                cells.sort_by_key(|(_, cell)| cell.range.start);
+                cells
+            });
+            let first = cells.partition_point(|(_, cell)| cell.range.end <= range.start);
+            let inside = cells[first..].iter();
+            for (index, cell) in inside.take_while(|(_, cell)| cell.range.start < range.end) {
+                let line = found
+                    .entry((number, *index))
+                    .or_insert_with(|| cell.clone());
+                line.bounds = line.bounds.union(cell.bounds);
+                line.size = line.size.max(cell.size);
+            }
+        }
+        let width = |cell: &Cell| cell.bounds.right - cell.bounds.left;
+        let base = found
+            .into_values()
+            .max_by(|a, b| width(a).total_cmp(&width(b)))?;
+        let own = document.get_node(reading.node).and_then(text_of)?;
+        let line = own.layout.lines().next()?;
+        let run = line.items().find_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(glyphs) => Some(glyphs.run().font_size()),
+            PositionedLayoutItem::InlineBox(_) => None,
+        })?;
+        // From the bottom of the square of its letters to the top of that of the base.
+        let baseline = base.baseline - base.size * 0.88 - run / scale * 0.12;
+        let middle = f32::midpoint(base.bounds.left, base.bounds.right);
+        Some(Placed {
+            node: reading.node,
+            start: (
+                middle - own.layout.width() / scale / 2.0,
+                baseline - line.metrics().baseline / scale,
+            ),
+            middle: f32::midpoint(base.bounds.top, base.bounds.bottom),
+        })
     }
 
     /// The letters inside of vector pictures of a range of the text.
@@ -483,15 +573,10 @@ impl Lines {
                 }
                 let line_number = (number, index);
                 let mut space: Option<Rect> = None;
-                for (letters, bounds) in block.letters(&line, scale, start..end) {
+                for cell in block.letters(&line, scale, start..end) {
+                    let Cell { range, bounds, .. } = cell;
                     // The space at the end of a line can go out of the margin.
-                    if lines
-                        .text
-                        .get(letters)
-                        .unwrap_or_default()
-                        .trim()
-                        .is_empty()
-                    {
+                    if lines.text.get(range).unwrap_or_default().trim().is_empty() {
                         space = Some(bounds);
                         continue;
                     }
@@ -500,8 +585,10 @@ impl Lines {
                         // In a line that mixes directions they can be apart.
                         Some((_, all)) => {
                             let joined = space.take().map_or(*all, |space| all.union(space));
-                            if bounds.left <= joined.right + 1.0
-                                && bounds.right >= joined.left - 1.0
+                            // A long reading leaves some space before its letters.
+                            let near = (bounds.bottom - bounds.top) * 0.8;
+                            if bounds.left <= joined.right + near
+                                && bounds.right >= joined.left - near
                             {
                                 *all = joined.union(bounds);
                             } else {
@@ -659,22 +746,26 @@ impl Lines {
     }
 
     /// Where an element with a name starts.
-    pub fn name(&self, document: &BaseDocument, text: &Text, name: &str) -> Option<f32> {
+    pub fn name(&self, document: &BaseDocument, text: &Text, name: &str) -> Option<Rect> {
         let (node, at) = text.names.get(name)?;
         let bounds = self.boxes.get(node).copied();
-        let bounds = bounds.or_else(|| self.letter(document, text, *at))?;
-        Some(bounds.top)
+        bounds.or_else(|| self.letter(document, text, *at))
     }
+}
+
+/// A letter in a line.
+#[derive(Clone)]
+struct Cell {
+    /// In the text of the block.
+    range: Range<usize>,
+    bounds: Rect,
+    baseline: f32,
+    size: f32,
 }
 
 impl Block {
     /// The letters of a part of the text that are in a line, from left to right.
-    fn letters(
-        &self,
-        line: &Line<'_, TextBrush>,
-        scale: f32,
-        range: Range<usize>,
-    ) -> Vec<(Range<usize>, Rect)> {
+    fn letters(&self, line: &Line<'_, TextBrush>, scale: f32, range: Range<usize>) -> Vec<Cell> {
         let mut letters = Vec::new();
         let mut last = None;
         for item in line.items() {
@@ -699,7 +790,12 @@ impl Block {
                         right: self.left + right / scale,
                         bottom: self.top + (baseline + font.descent) / scale,
                     };
-                    letters.push((place, bounds));
+                    letters.push(Cell {
+                        range: place,
+                        bounds,
+                        baseline: self.top + baseline / scale,
+                        size: run.font_size() / scale,
+                    });
                 }
                 left = right;
             }

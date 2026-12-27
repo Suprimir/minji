@@ -12,7 +12,9 @@ mod package;
 mod pages;
 mod path;
 mod protection;
+mod ruby;
 mod text;
+mod vertical;
 
 use std::{
     collections::HashMap,

@@ -9,7 +9,8 @@ use std::collections::HashMap;
 
 use blitz_dom::{BaseDocument, NodeId};
 
-use super::{css, limits::Budget};
+use super::{css, limits::Budget, vertical::Turn};
+use crate::Rect;
 
 const MAX_RULES: usize = 2000;
 /// What would go after the last one is not shown.
@@ -144,28 +145,35 @@ struct Content {
 }
 
 /// Cuts the strip. `first` is where its content starts, and `height` how much fits in
-/// a page. What goes over it by up to `spare` can still be seen.
+/// a page. What goes over it by up to `spare` can still be seen. Of each of the
+/// `readings` it needs its top and the middle of its letters.
 pub(super) fn cut(
     document: &BaseDocument,
     breaks: &HashMap<NodeId, Breaks>,
+    readings: impl Iterator<Item = (f32, f32)>,
     first: f32,
     height: f32,
     spare: f32,
 ) -> Vec<Page> {
-    Content::read(document, breaks).cut(first, height, spare)
+    let mut content = Content::read(document, breaks);
+    content.make_place(readings);
+    content.cut(first, height, spare)
 }
 
-/// Where a box is in the strip.
+/// Where a box is in the strip. If the text is vertical, everything is turned, as
+/// [`Turn`] says.
 pub(super) struct Place {
     pub node: NodeId,
-    pub left: f32,
-    pub top: f32,
+    pub bounds: Rect,
+    /// Without its border and the space inside.
+    pub inside: Rect,
     /// It has no other boxes inside.
     is_leaf: bool,
 }
 
 /// Every box of the chapter, without those that are not seen.
 pub(super) fn places(document: &BaseDocument) -> Vec<Place> {
+    let turn = Turn::of(document);
     let mut places = Vec::new();
     let mut waiting: Vec<(NodeId, f32, f32)> = Vec::new();
     waiting.extend(document.try_root_element().map(|root| (root.id, 0.0, 0.0)));
@@ -190,10 +198,29 @@ pub(super) fn places(document: &BaseDocument) -> Vec<Place> {
                 .chain(node.hoisted_children.borrow().iter())
                 .map(|child| (*child, left, top)),
         );
-        places.push(Place {
-            node: id,
+        let layout = node.final_layout();
+        let bounds = turn.turned(Rect {
             left,
             top,
+            right: left + layout.size.width,
+            bottom: top + layout.size.height,
+        });
+        let (border, padding) = (&layout.border, &layout.padding);
+        let sides = turn.sides(Rect {
+            left: border.left + padding.left,
+            top: border.top + padding.top,
+            right: border.right + padding.right,
+            bottom: border.bottom + padding.bottom,
+        });
+        places.push(Place {
+            node: id,
+            bounds,
+            inside: Rect {
+                left: bounds.left + sides.left,
+                top: bounds.top + sides.top,
+                right: bounds.right - sides.right,
+                bottom: bounds.bottom - sides.bottom,
+            },
             is_leaf: waiting.len() == before,
         });
     }
@@ -204,6 +231,7 @@ impl Content {
     fn read(document: &BaseDocument, breaks: &HashMap<NodeId, Breaks>) -> Self {
         let mut content = Self::default();
         let scale = document.viewport().scale();
+        let turn = Turn::of(document);
         for place in places(document) {
             let Some(node) = document.get_node(place.node) else {
                 continue;
@@ -211,21 +239,21 @@ impl Content {
             let Some(element) = node.element_data() else {
                 continue;
             };
-            let layout = node.final_layout();
-            let top = place.top;
-            let bottom = top + layout.size.height;
+            let (top, bottom) = (place.bounds.top, place.bounds.bottom);
             // The space of the body is ours, and each page has it already.
             let is_body = &*element.name.local == "body";
-            let edge = |border: f32, padding: f32| !is_body && border + padding > 0.0;
-            if edge(layout.border.top, layout.padding.top) {
+            if !is_body && place.inside.top > top {
                 content.opens.push(top);
             }
-            if edge(layout.border.bottom, layout.padding.bottom) || &*element.name.local == "table"
-            {
+            if !is_body && place.inside.bottom < bottom || &*element.name.local == "table" {
                 content.closes.push(bottom);
             }
+            // The readings go with their letters.
+            if &*element.name.local == "rt" {
+                continue;
+            }
             if let Some(text) = &element.inline_layout_data {
-                let start = top + layout.border.top + layout.padding.top + text.block_offset;
+                let start = place.inside.top + text.block_offset;
                 let count = text.layout.len();
                 let is_empty = text.text.trim().is_empty() && text.layout.inline_boxes().len() == 0;
                 for (number, line) in text.layout.lines().enumerate() {
@@ -240,7 +268,7 @@ impl Content {
                         follows: number > 0 && (number == 1 || number + 1 == count),
                     });
                 }
-            } else if place.is_leaf && layout.size.height > 0.0 {
+            } else if place.is_leaf && bottom > top {
                 content.items.push(Item {
                     top,
                     bottom,
@@ -251,8 +279,15 @@ impl Content {
                 .get(&place.node)
                 .filter(|_| node.is_or_contains_block())
             {
+                let margin = &node.final_layout().margin;
+                let margin = turn.sides(Rect {
+                    left: margin.left,
+                    top: margin.top,
+                    right: margin.right,
+                    bottom: margin.bottom,
+                });
                 match breaks.before {
-                    Break::Page => content.starts.push((top, top - layout.margin.top.max(0.0))),
+                    Break::Page => content.starts.push((top, top - margin.top.max(0.0))),
                     Break::Avoid => content.joined.push(top),
                     Break::Auto => {}
                 }
@@ -269,12 +304,42 @@ impl Content {
         content
     }
 
+    /// The readings can go a little over the line of their letters. That space is of their
+    /// line, and not of the one before.
+    fn make_place(&mut self, readings: impl Iterator<Item = (f32, f32)>) {
+        self.items.sort_by(|a, b| a.top.total_cmp(&b.top));
+        for (top, middle) in readings {
+            let after = self.items.partition_point(|item| item.top <= middle);
+            let Some(at) = after.checked_sub(1) else {
+                continue;
+            };
+            let line = self.items[at];
+            // More than that is not a usual line.
+            if top >= line.top || line.top - top > line.bottom - line.top {
+                continue;
+            }
+            // The order is kept: it does not go over the start of others.
+            let start = at.checked_sub(1).map_or(top, |last| {
+                let last = &mut self.items[last];
+                if last.bottom <= line.top + SMALL {
+                    let start = top.max(f32::midpoint(last.top, last.bottom));
+                    last.bottom = last.bottom.min(start);
+                    start
+                } else {
+                    top.max(last.top)
+                }
+            });
+            self.items[at].top = start;
+        }
+    }
+
     fn cut(mut self, first: f32, height: f32, spare: f32) -> Vec<Page> {
         let mut opens = std::mem::take(&mut self.opens);
         let mut closes = std::mem::take(&mut self.closes);
         opens.sort_by(f32::total_cmp);
         closes.sort_by(f32::total_cmp);
         let rows = self.rows(height);
+        let first = rows.first().map_or(first, |row| first.min(row.top));
         let mut pages = pages(&rows, first, height, spare);
         // The borders of the boxes are between the rows, and go with their content.
         for page in &mut pages {

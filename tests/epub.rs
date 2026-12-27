@@ -970,3 +970,131 @@ fn cuts_words_at_the_end_of_lines() {
     let mut bold = open(&page("hyphens: auto", &format!("<b>{words}</b>")));
     assert!(widths().all(|width| with_width(&mut bold, width).is_none()));
 }
+
+#[test]
+fn draws_readings_over_their_letters() {
+    let page = |text: &str| {
+        format!(
+            "<html xmlns='http://www.w3.org/1999/xhtml'><head><style>
+            p{{font-size:30px;margin:20px 0}} rt{{color:red}}</style></head>
+            <body><p>{text}</p></body></html>"
+        )
+    };
+    let open = |text: &str| {
+        let (mut book, layout) = with_chapter(&page(text), &[]);
+        book.chapter(0, &layout).unwrap()
+    };
+    let bounds = |chapter: &EpubChapter, word| chapter.bounds(chapter.find(word)[0].clone())[0];
+    let mut chapter = open("a <ruby>word<rp>(</rp><rt>MM</rt><rp>)</rp></ruby> then");
+    // They take no place in the line, and are not copied with the text.
+    let plain = open("a <span>word</span> then");
+    let left = |chapter: &EpubChapter| bounds(chapter, "then").left;
+    assert!((left(&chapter) - left(&plain)).abs() < 0.1);
+    assert!(chapter.text().contains("MM"));
+    let all = 0..chapter.text().len();
+    assert_eq!(chapter.copy(all).trim(), "a word then");
+    let is_red = |[red, green, _]: [u8; 3]| red > 200 && green < 100;
+    let word = bounds(&chapter, "word");
+    let image = chapter.draw(0.0, 100.0).unwrap();
+    let mut places = Vec::new();
+    for y in 0..image.height() {
+        places.extend(
+            (0..200)
+                .filter(|&x| is_red(pixel(&image, x, y)))
+                .map(|x| (x, y)),
+        );
+    }
+    assert!(!places.is_empty());
+    let middle = f32::midpoint(word.top, word.bottom);
+    let (left, right) = (word.left as u32, word.right.ceil() as u32);
+    assert!(
+        places
+            .iter()
+            .all(|&(x, y)| x >= left && x <= right && (y as f32) < middle)
+    );
+
+    // A long one separates its letters from the others.
+    let long = open("a <ruby>word<rt>MMMMMMMMMMMMMM</rt></ruby> then");
+    let gap = |chapter: &EpubChapter| bounds(chapter, "word").left - bounds(chapter, "a").right;
+    assert!(gap(&long) > gap(&plain) + 5.0);
+    // Each one has its letters, also when they are apart.
+    open("<ruby><rb>a</rb><rb>b</rb><rt>c</rt><rt>d</rt><rt>e</rt></ruby><ruby><rt>f</rt></ruby>");
+}
+
+#[test]
+fn draws_text_from_top_to_bottom() {
+    let page = |style: &str| {
+        let words = "some wonderful words ".repeat(20);
+        format!(
+            "<html xmlns='http://www.w3.org/1999/xhtml'><head><style>{style}
+            p{{margin:0}} div{{background:red;width:20px;height:30px}}</style></head>
+            <body><div></div><p>{words}</p><p id='end'><a href='http://a.org/'>last</a></p>
+            </body></html>"
+        )
+    };
+    let (mut book, layout) = with_chapter(&page("html{-epub-writing-mode:vertical-rl}"), &[]);
+    let layout = EpubLayout {
+        height: 150.0,
+        margin: 10.0,
+        ..layout
+    };
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    assert!(chapter.is_vertical());
+    let pages = chapter.page_count();
+    assert!(pages > 1);
+    assert_eq!(chapter.height(), pages as f32 * 150.0);
+    assert_eq!(chapter.page_top(1), Some(150.0));
+    assert_eq!(chapter.page_at(151.0), 1);
+
+    // It starts at the right, under the margin.
+    let image = chapter.draw_page(0).unwrap();
+    assert_eq!((image.width(), image.height()), (200, 150));
+    assert_eq!(pixel(&image, 180, 25), RED);
+    assert_eq!(pixel(&image, 195, 25), WHITE);
+    assert_eq!(pixel(&image, 180, 5), WHITE);
+
+    // The lines go to the left, and then to the next page.
+    let found = chapter.find("wonderful");
+    let mut last = (0, 0.0);
+    for word in &found {
+        let place = chapter.bounds(word.clone())[0];
+        assert!(place.bottom - place.top > place.right - place.left);
+        let number = chapter.text_page(word.start);
+        assert_eq!(chapter.page_at(place.top), number);
+        let order = (number, -place.left);
+        assert!(order >= last || last == (0, 0.0), "{order:?} {last:?}");
+        last = order;
+        let x = f32::midpoint(place.left, place.right);
+        let y = place.top + 1.0;
+        assert_eq!(chapter.word_at(x, y), Some(word.clone()));
+        assert_eq!(chapter.select((x, y), (x, place.bottom - 1.0)), *word);
+    }
+    assert_eq!(last.0, chapter.text_page(found.last().unwrap().start));
+    assert_eq!(chapter.links().len(), 1);
+    let end = chapter.part_top("end").unwrap();
+    assert_eq!(chapter.page_at(end), pages - 1);
+
+    // The strip is the pages, one under another, and the marks go with the text.
+    let mark = EpubMark {
+        range: found[0].clone(),
+        paper: [0, 0, 255],
+        ink: [0, 0, 0],
+    };
+    chapter.set_marks(&[mark]);
+    let place = chapter.bounds(found[0].clone())[0];
+    let strip = chapter.draw(0.0, 300.0).unwrap();
+    let (x, y) = (place.left.ceil() as u32, place.top.ceil() as u32);
+    assert_eq!(pixel(&strip, x, y), BLUE);
+    for page in 0..2 {
+        let image = chapter.draw_page(page).unwrap();
+        let size = image.rgba().len();
+        assert!(strip.rgba()[page * size..(page + 1) * size] == *image.rgba());
+    }
+
+    // The body decides over the rest, and other books are as always.
+    let style = "html{writing-mode:vertical-rl} body{writing-mode:horizontal-tb}";
+    for style in ["", style] {
+        let (mut book, layout) = with_chapter(&page(style), &[]);
+        assert!(!book.chapter(0, &layout).unwrap().is_vertical());
+    }
+}

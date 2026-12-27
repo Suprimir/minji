@@ -248,7 +248,21 @@ Each phase is one pull request and ends with results to review.
        left out too, by the version of its license and its size.
      - A style sheet with a quote that was not closed could still take forever. It now
        counts as what it is.
-   - **Still to do:** ruby, vertical Japanese and MathML.
+   - **Ruby and vertical text.** Done, in `src/epub/ruby.rs` and `src/epub/vertical.rs`.
+     The small readings of Japanese are drawn over their letters, and a book that asks
+     for it is read from top to bottom, with its lines from right to left. Search,
+     selection, highlights, links and saved places work in both.
+     - Blitz places vertical boxes well but draws their text wrong, so Minji draws it.
+       The pages are turned inside, and what is public has the places of the image. The
+       strip of such a chapter is its pages, one under another.
+     - The readings are part of the text, so the saved places stay the same, but they
+       are not copied, and searching for them does not give a place.
+     - A vertical chapter of 45 pages opens in 1.2 seconds. The same text without
+       readings and from left to right takes 0.9: Japanese is slow by itself.
+     - Emphasis dots are not drawn yet. Vertical text from left to right, as in
+       Mongolian, and a vertical box inside of a horizontal chapter are drawn
+       horizontal.
+   - **Still to do:** MathML.
 7. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
    PDF there, so it does not disappear with this step alone.
 

@@ -3,14 +3,18 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::Write,
     ops::Range,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, PoisonError},
 };
 
-use anyrender::{PaintScene, render_to_buffer};
+use anyrender::{
+    PaintScene,
+    recording::{RenderCommand, Scene},
+    render_to_buffer,
+};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{
     Attribute, BaseDocument, DocumentConfig, NodeId, QualName, local_name, ns, util::Color,
@@ -25,7 +29,9 @@ use super::{
     hyphens::{self, Wishes},
     initials, limits, package,
     pages::{self, Breaks, Page},
+    ruby::{self, Reading},
     text::{Lines, Text},
+    vertical::{self, Turn, Writer},
 };
 use crate::{Error, Image, Rect, image::MAX_PIXELS, xml};
 
@@ -227,6 +233,11 @@ pub struct EpubChapter {
     pages: Vec<Page>,
     text: Text,
     lines: Lines,
+    readings: Vec<Reading>,
+    /// Its text goes from top to bottom. The pages and the lines are turned, as
+    /// [`Turn`] says, but what is public is not.
+    is_vertical: bool,
+    combined: HashSet<NodeId>,
     /// With the place of each one.
     marks: Vec<(EpubMark, Vec<Rect>)>,
 }
@@ -343,6 +354,9 @@ impl EpubChapter {
             pages: Vec::new(),
             text: Text::default(),
             lines: Lines::default(),
+            readings: Vec::new(),
+            is_vertical: false,
+            combined: HashSet::new(),
             marks: Vec::new(),
         };
         let (mut files, mut size, mut pixels) = (0, 0, 0);
@@ -359,6 +373,12 @@ impl EpubChapter {
                     if styles.iter().any(|style| style.contains(":first-letter")) {
                         chapter.initials = initials::separate(&mut chapter.document, &styles);
                     }
+                    chapter.is_vertical =
+                        page.is_none() && vertical::is_wanted(&chapter.document, &styles);
+                    if chapter.is_vertical {
+                        chapter.combined = vertical::find_combined(&mut chapter.document, &styles);
+                    }
+                    chapter.readings = ruby::prepare(&mut chapter.document, chapter.is_vertical);
                     chapter.wishes = Wishes::read(&chapter.document, &styles, language);
                     let by_default = chapter.wants_hyphens();
                     hyphens = hyphens::add(&mut chapter.document, &chapter.wishes, by_default);
@@ -414,7 +434,24 @@ impl EpubChapter {
             Some(_) => ":where(body){margin:0}".to_owned(),
             None => self.layout.css(),
         };
-        let css = format!("{}\n{own}", self.initials);
+        let direction = if self.is_vertical {
+            // Its font can have other drawings for the signs.
+            format!(
+                "html{{height:{}px!important;min-height:0!important;max-height:none!important;\
+                 max-width:none!important;margin:0!important;padding:0!important}}\
+                 body{{height:100%!important;max-height:none!important;max-width:none!important;\
+                 width:auto!important}}*{{writing-mode:vertical-rl!important}}\
+                 *,html body a[href]{{\
+                 font-feature-settings:\"vert\" 1!important;text-decoration:none!important}}\
+                 img,svg{{max-width:{}px!important}}",
+                self.layout.height,
+                self.page_height(),
+            )
+        } else {
+            // Vertical text inside of the other cannot be read as Blitz draws it.
+            "*{writing-mode:horizontal-tb!important}".to_owned()
+        };
+        let css = format!("{}\n{own}\n{direction}\n{}", self.initials, ruby::CSS);
         let viewport = self.viewport();
         self.document.set_viewport(viewport);
         let text = self.document.mutate().last_child_id(self.style);
@@ -423,6 +460,25 @@ impl EpubChapter {
         }
         self.document.upsert_stylesheet_for_node(self.style);
         self.document.resolve_at_time_origin();
+    }
+
+    /// The space before the first line of a page.
+    fn edge(&self) -> f32 {
+        if self.is_vertical {
+            self.layout.margin
+        } else {
+            EDGE
+        }
+    }
+
+    /// How much fits in a page, across its lines.
+    fn page_height(&self) -> f32 {
+        let side = if self.is_vertical {
+            self.layout.width
+        } else {
+            self.layout.height
+        };
+        (side - 2.0 * self.edge()).max(1.0)
     }
 
     /// Whether the reader does.
@@ -463,13 +519,23 @@ impl EpubChapter {
 
     fn cut(&mut self) -> Result<(), Error> {
         limits::check_drawing(&self.document)?;
+        self.lines = Lines::read(&self.document, &self.text, &self.readings, !self.is_fixed());
         self.pages = if let Some((_, bottom)) = self.page {
             vec![Page { top: 0.0, bottom }]
         } else {
-            let height = (self.layout.height - 2.0 * EDGE).max(1.0);
-            pages::cut(&self.document, &self.breaks, EDGE, height, EDGE)
+            let edge = self.edge();
+            let height = self.page_height();
+            let readings = self.lines.readings.iter();
+            let readings = readings.map(|reading| (reading.start.1, reading.middle));
+            pages::cut(
+                &self.document,
+                &self.breaks,
+                readings,
+                edge,
+                height,
+                edge.min(EDGE),
+            )
         };
-        self.lines = Lines::read(&self.document, &self.text, !self.is_fixed());
         for (mark, bounds) in &mut self.marks {
             let range = mark.range.clone();
             *bounds = self.lines.bounds(&self.document, &self.text, range);
@@ -483,8 +549,36 @@ impl EpubChapter {
         self.page.is_some()
     }
 
+    /// Whether its text goes from top to bottom, with the lines from right to left. The
+    /// strip is then its pages one under another.
+    pub fn is_vertical(&self) -> bool {
+        self.is_vertical
+    }
+
+    /// The page with a place of the document.
+    fn page_with(&self, top: f32) -> usize {
+        let next = self.pages.partition_point(|page| page.top <= top);
+        next.saturating_sub(1)
+    }
+
+    /// Where the lines of a vertical page start.
+    fn right(&self) -> f32 {
+        self.layout.width - self.edge()
+    }
+
     /// From the document to the strip.
     fn shown(&self, bounds: Rect) -> Rect {
+        if self.is_vertical {
+            let number = self.page_with(f32::midpoint(bounds.top, bounds.bottom));
+            let above = number as f32 * self.layout.height;
+            let right = self.right() + self.pages.get(number).map_or(0.0, |page| page.top);
+            return Rect {
+                left: right - bounds.bottom,
+                top: above + bounds.left,
+                right: right - bounds.top,
+                bottom: above + bounds.right,
+            };
+        }
         let Fit { zoom, left } = self.fit();
         Rect {
             left: bounds.left * zoom + left,
@@ -496,6 +590,16 @@ impl EpubChapter {
 
     /// From the strip to the document.
     fn placed(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        if self.is_vertical {
+            let number = self.page_at(y);
+            let Some(page) = self.pages.get(number) else {
+                return (0.0, 0.0);
+            };
+            let across = page.top + self.right() - x;
+            // What is outside belongs to other pages.
+            let across = across.clamp(page.top, (page.bottom - 1.0).max(page.top));
+            return (y - number as f32 * self.layout.height, across);
+        }
         let Fit { zoom, left } = self.fit();
         ((x - left) / zoom, y / zoom)
     }
@@ -526,6 +630,9 @@ impl EpubChapter {
         if let Some((_, height)) = self.page {
             return height * self.fit().zoom;
         }
+        if self.is_vertical {
+            return self.pages.len() as f32 * self.layout.height;
+        }
         let root = self.document.try_root_element();
         let height = root.map_or(0.0, |root| root.final_layout().size.height);
         // Some books say that the page is as high as the screen, and then go on.
@@ -541,13 +648,22 @@ impl EpubChapter {
 
     /// Where a page starts in the strip, in CSS pixels.
     pub fn page_top(&self, page: usize) -> Option<f32> {
-        self.pages.get(page).map(|page| page.top)
+        let top = self.pages.get(page)?.top;
+        Some(if self.is_vertical {
+            page as f32 * self.layout.height
+        } else {
+            top
+        })
     }
 
     /// The page with what is at a place of the strip.
     pub fn page_at(&self, top: f32) -> usize {
-        let next = self.pages.partition_point(|page| page.top <= top);
-        next.saturating_sub(1)
+        if self.is_vertical {
+            // Below zero it is zero.
+            let page = (top / self.layout.height) as usize;
+            return page.min(self.pages.len().saturating_sub(1));
+        }
+        self.page_with(top)
     }
 
     /// The place of the strip at the upper border of the image of a page. Adding it to a
@@ -557,6 +673,8 @@ impl EpubChapter {
         Some(if self.is_fixed() {
             // It is in the middle.
             (self.height() - self.layout.height) / 2.0
+        } else if self.is_vertical {
+            top
         } else {
             top - EDGE
         })
@@ -616,7 +734,11 @@ impl EpubChapter {
     /// The first text under a place of the strip. It can be saved to come back later,
     /// even with another layout.
     pub fn text_at(&self, top: f32) -> Option<usize> {
-        let (_, top) = self.placed((0.0, top));
+        let top = if self.is_vertical {
+            self.pages.get(self.page_at(top))?.top
+        } else {
+            self.placed((0.0, top)).1
+        };
         self.lines.text_under(&self.document, &self.text, top)
     }
 
@@ -630,15 +752,15 @@ impl EpubChapter {
     pub fn text_page(&self, at: usize) -> usize {
         let letter = self.lines.letter(&self.document, &self.text, at);
         letter.map_or(0, |letter| {
-            self.page_at(f32::midpoint(letter.top, letter.bottom))
+            self.page_with(f32::midpoint(letter.top, letter.bottom))
         })
     }
 
     /// Where the element with an `id` is in the strip, as in
     /// [`EpubPlace::part`](crate::EpubPlace::part).
     pub fn part_top(&self, part: &str) -> Option<f32> {
-        let top = self.lines.name(&self.document, &self.text, part)?;
-        Some(top * self.fit().zoom)
+        let bounds = self.lines.name(&self.document, &self.text, part)?;
+        Some(self.shown(bounds).top)
     }
 
     pub fn links(&self) -> Vec<EpubLink> {
@@ -680,6 +802,9 @@ impl EpubChapter {
             let above = i64::from(height.saturating_sub(own) / 2);
             return self.draw_fixed(-above, width, height);
         }
+        if self.is_vertical {
+            return self.draw_vertical(page, width, height);
+        }
         let scale = self.layout.scale;
         let edge = (EDGE * scale).round();
         let top = (page.top * scale).round();
@@ -711,7 +836,56 @@ impl EpubChapter {
         if self.is_fixed() {
             return self.draw_fixed((top * scale).round() as i64, width, height);
         }
+        if self.is_vertical {
+            return self.draw_pages((top * scale).round() as i64, width, height);
+        }
         let rgba = self.paint((top * scale).round(), width, height)?;
+        Ok(Image::from_rgba(width, height, rgba))
+    }
+
+    fn draw_vertical(&mut self, page: Page, width: u32, height: u32) -> Result<Image, Error> {
+        let scale = self.layout.scale;
+        let mut rgba = self.paint((page.top * scale).round(), width, height)?;
+        // The space around the page must not show the end of others.
+        let paper = self.paint(-1e6, 1, 1)?;
+        let right = ((self.right() * scale).round() as usize).min(width as usize);
+        let size = ((page.bottom - page.top) * scale).ceil() as usize;
+        let left = right.saturating_sub(size);
+        for row in rgba.chunks_exact_mut(width as usize * 4) {
+            let (inside, after) = row.split_at_mut(right * 4);
+            for part in [&mut inside[..left * 4], after] {
+                for pixel in part.as_chunks_mut::<4>().0 {
+                    pixel.copy_from_slice(&paper);
+                }
+            }
+        }
+        Ok(Image::from_rgba(width, height, rgba))
+    }
+
+    /// The strip of a vertical chapter from `top`, in pixels.
+    fn draw_pages(&mut self, top: i64, width: u32, height: u32) -> Result<Image, Error> {
+        if u64::from(width) * u64::from(height) > MAX_PIXELS {
+            return Err(Error::TooLarge);
+        }
+        let (_, own) = self.layout.viewport().window_size;
+        let row = width as usize * 4;
+        let paper = self.paint(-1e6, 1, 1)?;
+        let mut rgba = paper.repeat(width as usize * height as usize);
+        for (number, page) in self.pages.clone().into_iter().enumerate() {
+            let start = number as i64 * i64::from(own) - top;
+            if start >= i64::from(height) {
+                break;
+            }
+            if start + i64::from(own) <= 0 {
+                continue;
+            }
+            let image = self.draw_vertical(page, width, own)?;
+            for (from, to) in image.rgba().chunks_exact(row).zip(start..) {
+                if let Some(to) = usize::try_from(to).ok().filter(|&to| to < height as usize) {
+                    rgba[to * row..(to + 1) * row].copy_from_slice(from);
+                }
+            }
+        }
         Ok(Image::from_rgba(width, height, rgba))
     }
 
@@ -749,12 +923,21 @@ impl EpubChapter {
             self.layout.paper()
         };
         let scale = self.scale();
-        let hyphens = &self.lines.hyphens;
+        // From the places of the lines to the image, in pixels.
+        let (view, scroll) = if let Some(right) = Turn::of(&self.document).right() {
+            let start = self.right() * scale;
+            let view = [0.0, 1.0, -1.0, 0.0, f64::from(start + top), 0.0];
+            (kurbo::Affine::new(view), (right * scale - start - top, 0.0))
+        } else {
+            (kurbo::Affine::translate((0.0, -f64::from(top))), (0.0, top))
+        };
+        let lines = &self.lines;
+        let (combined, is_vertical) = (&self.combined, self.is_vertical);
         let mut rgba = guard(|| {
             let document: &mut BaseDocument = &mut self.document;
             document.set_viewport_scroll(blitz_dom::Point {
-                x: 0.0,
-                y: f64::from(top) / f64::from(scale),
+                x: f64::from(scroll.0) / f64::from(scale),
+                y: f64::from(scroll.1) / f64::from(scale),
             });
             Ok(render_to_buffer::<VelloCpuImageRenderer, _>(
                 |scene| {
@@ -768,11 +951,35 @@ impl EpubChapter {
                         &page,
                         anyrender::AntiAliasing::default(),
                     );
-                    blitz_paint::paint_scene(scene, document, 1.0, width, height, 0, 0);
-                    let bottom = top + height as f32;
-                    let hyphens = hyphens.iter();
+                    if is_vertical {
+                        // Blitz would draw the letters as if they were not turned.
+                        let mut boxes = Scene::new();
+                        blitz_paint::paint_scene(&mut boxes, document, 1.0, width, height, 0, 0);
+                        let is_text = |command: &_| matches!(command, RenderCommand::GlyphRun(_));
+                        boxes.commands.retain(|command| !is_text(command));
+                        scene.append_scene(boxes, kurbo::Affine::IDENTITY);
+                    } else {
+                        blitz_paint::paint_scene(scene, document, 1.0, width, height, 0, 0);
+                    }
+                    let bottom = top + if is_vertical { width } else { height } as f32;
+                    let hyphens = lines.hyphens.iter();
                     for hyphen in hyphens.filter(|hyphen| hyphen.is_between(top, bottom)) {
                         hyphen.draw(scene, top);
+                    }
+                    let writer = Writer {
+                        document,
+                        combined,
+                        view,
+                        seen: (top, bottom),
+                        is_vertical,
+                    };
+                    let texts = lines.texts().filter(|_| is_vertical);
+                    let readings = lines
+                        .readings
+                        .iter()
+                        .map(|placed| (placed.node, placed.start));
+                    for (element, start) in texts.chain(readings) {
+                        writer.write(scene, element, start);
                     }
                 },
                 width,
@@ -781,7 +988,11 @@ impl EpubChapter {
         })?;
         for (mark, bounds) in &self.marks {
             for bounds in bounds {
-                paint_mark(&mut rgba, width, mark, *bounds, scale, top);
+                let [left, top, right, bottom] =
+                    [bounds.left, bounds.top, bounds.right, bounds.bottom]
+                        .map(|side| f64::from(side * scale));
+                let place = kurbo::Rect::new(left, top, right, bottom);
+                paint_mark(&mut rgba, width, mark, view.transform_rect_bbox(place));
             }
         }
         Ok(rgba)
@@ -790,14 +1001,14 @@ impl EpubChapter {
 
 /// Changes the colors of a rectangle of the image. The most common color there is the
 /// paper, and the most different one the ink.
-fn paint_mark(rgba: &mut [u8], width: u32, mark: &EpubMark, bounds: Rect, scale: f32, top: f32) {
+fn paint_mark(rgba: &mut [u8], width: u32, mark: &EpubMark, bounds: kurbo::Rect) {
     let width = width as usize;
     let pixels = rgba.as_chunks_mut::<4>().0;
     let height = pixels.len() / width.max(1);
-    let place = |at: f32, limit: usize| (at.round().max(0.0) as usize).min(limit);
-    let left = place(bounds.left * scale, width);
-    let right = place(bounds.right * scale, width).max(left);
-    let rows = place(bounds.top * scale - top, height)..place(bounds.bottom * scale - top, height);
+    let place = |at: f64, limit: usize| (at.round().max(0.0) as usize).min(limit);
+    let left = place(bounds.x0, width);
+    let right = place(bounds.x1, width).max(left);
+    let rows = place(bounds.y0, height)..place(bounds.y1, height);
     let mut counts: HashMap<[u8; 4], usize> = HashMap::new();
     for row in rows.clone() {
         for pixel in &pixels[row * width + left..row * width + right] {
