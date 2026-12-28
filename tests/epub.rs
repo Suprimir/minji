@@ -1639,3 +1639,104 @@ fn gives_the_columns_their_part_of_the_table() {
                  <td colspan='0'>b</td></tr></table>";
     left(table, "");
 }
+
+#[test]
+fn makes_small_capitals() {
+    let chapter = table_chapter(
+        "b{font-weight:normal;font-variant:small-caps}",
+        // Apart, since some fonts put a space closer to the letter before it.
+        "<p>AA</p>\n<p><b>AA</b></p>\n<p><b>aa</b></p>\n<p>aa</p>",
+    );
+    assert_eq!(chapter.text().trim(), "AA\nAA\naa\naa");
+    let places = chapter.find("aa");
+    let width = |at: usize| {
+        let bounds = chapter.bounds(places[at].clone())[0];
+        bounds.right - bounds.left
+    };
+    assert!((width(1) - width(0)).abs() < 0.1);
+    // Those of the font, or the large ones with less size.
+    assert!(width(2) < width(0) * 0.95 && width(2) != width(3));
+    // A word is still one.
+    let chapter = table_chapter("", "<p style='font-variant:small-caps'>Chapter</p>");
+    let bounds = chapter.bounds(0..7);
+    let middle = f32::midpoint(bounds[0].top, bounds[0].bottom);
+    assert_eq!(chapter.word_at(bounds[0].left + 1.0, middle), Some(0..7));
+}
+
+#[test]
+fn moves_tabs_to_their_stops() {
+    let chapter = table_chapter("", "<pre>a\tb\n12345\tc\n\td</pre>");
+    assert!(chapter.text().contains("a\tb\n12345\tc"));
+    let left = |word: &str| chapter.bounds(chapter.find(word)[0].clone())[0].left;
+    let [b, c, d] = ["b", "c", "d"].map(left);
+    assert!((b - c).abs() < 0.5 && (c - d).abs() < 0.5);
+    assert!(b > 4.0 * left("2"));
+}
+
+#[test]
+fn adds_the_text_of_the_styles() {
+    let left = |style: &str, body: &str| {
+        let chapter = table_chapter(style, body);
+        // It is not part of the book.
+        assert_eq!(chapter.text().trim(), "x");
+        chapter.bounds(chapter.find("x")[0].clone())[0].left
+    };
+    let same = |a: f32, b: f32| assert!((a - b).abs() < 0.1, "{a} {b}");
+    let numbers = |start: &str| {
+        format!(
+            "body{{counter-reset:a {start}}}p{{counter-increment:a}}\
+             p:before{{content:counter(a,upper-roman) '. '}}"
+        )
+    };
+    let written = |text: &str| left(&format!("p:before{{content:'{text}'}}"), "<p>x</p>");
+    same(left(&numbers("7"), "<p>x</p>"), written("VIII. "));
+    same(left(&numbers("0"), "<p>x</p>"), written("I. "));
+    // Each language has its own quotes.
+    same(left("", "<p><q>x</q></p>"), written("\u{201c}"));
+    same(left("", "<p lang='es'><q>x</q></p>"), written("«"));
+    // Also inside of other elements of the line.
+    let deep = left(
+        "b:before{content:'('}b{font-weight:normal}",
+        "<p><i style='font-style:normal'><b>x</b></i></p>",
+    );
+    same(deep, written("("));
+}
+
+#[test]
+fn makes_letters_bold_without_a_bold_font() {
+    // The one of the system has bold letters, but this one only has the dots of lists.
+    let ink = |weight: &str| {
+        let font = "@font-face{font-family:Own;src:url(own.ttf)}";
+        let chapter = format!(
+            "<html><head><style>{font}body{{font:{weight} 40px Own}}</style></head>\
+             <body><p>\u{2022}\u{2022}\u{2022}</p></body></html>"
+        );
+        let own = [("OPS/text/own.ttf", blitz_dom::BULLET_FONT)];
+        let (mut book, layout) = with_chapter(&chapter, &own);
+        let mut chapter = book.chapter(0, &layout).unwrap();
+        let image = chapter.draw(0.0, 100.0).unwrap();
+        let pixels = image.rgba().as_chunks::<4>().0.iter();
+        pixels
+            .map(|pixel| 255 - usize::from(pixel[0]))
+            .sum::<usize>()
+    };
+    let (normal, bold) = (ink("400"), ink("700"));
+    assert!(normal > 0 && bold > normal * 102 / 100, "{normal} {bold}");
+}
+
+#[test]
+fn places_what_is_next_to_a_float_after_changes() {
+    let left = |start: &str| {
+        let chapter = table_chapter(
+            "table{margin:auto}",
+            &format!(
+                "{start}<p style='margin:0'><b style='float:right;width:100px'>f</b></p>\
+                      <table><tr><td>cell</td></tr></table>"
+            ),
+        );
+        chapter.bounds(chapter.find("cell")[0].clone())[0].left
+    };
+    // The tab makes Minji place the chapter twice.
+    let (once, twice) = (left("<p>a</p>"), left("<pre>a\tb</pre>"));
+    assert!((once - twice).abs() < 1.0, "{once} {twice}");
+}

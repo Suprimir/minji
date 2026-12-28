@@ -13,10 +13,10 @@ use std::collections::HashSet;
 use anyrender::{AntiAliasing, Glyph, GlyphPixelSnap, PaintScene};
 use blitz_dom::{
     BaseDocument, CopyStyleGetters, Node, NodeId, local_name,
-    node::{ListItemLayoutPosition, Marker, TextBrush},
+    node::{ListItemLayoutPosition, Marker, TextBrush, TextLayout},
     util::{Color, ToColorColor},
 };
-use kurbo::Affine;
+use kurbo::{Affine, Vec2};
 use parley::{
     Layout,
     layout::{Cluster, PositionedLayoutItem, Run},
@@ -167,6 +167,8 @@ pub(super) struct Writer<'a> {
     /// The pixels across the lines that are seen.
     pub seen: (f32, f32),
     pub is_vertical: bool,
+    /// Only the letters that Blitz draws as if they were not bold.
+    pub only_bold: bool,
 }
 
 impl Writer<'_> {
@@ -242,7 +244,9 @@ impl Writer<'_> {
                 };
                 let run = glyphs.run();
                 // It comes in several pieces if it has several styles.
-                if last.replace(run.index()) == Some(run.index()) {
+                if last.replace(run.index()) == Some(run.index())
+                    || self.only_bold && !run.synthesis().embolden()
+                {
                     continue;
                 }
                 self.write_run(scene, run, text, (left + glyphs.offset(), baseline));
@@ -377,7 +381,7 @@ impl<'a> Pen<'a> {
             self.run.font_size(),
             GlyphPixelSnap::None,
             &self.variation,
-            kurbo::Vec2::ZERO,
+            bold(self.run),
             Fill::NonZero,
             color,
             1.0,
@@ -387,6 +391,20 @@ impl<'a> Pen<'a> {
             AntiAliasing::Enabled,
         );
     }
+}
+
+/// How much wider the letters are at each side, if they have to be bold and the font only
+/// has the usual ones.
+fn bold(run: &Run<'_, TextBrush>) -> Vec2 {
+    let is_bold = run.synthesis().embolden();
+    let size = if is_bold { run.font_size() / 68.0 } else { 0.0 };
+    Vec2::new(size.into(), size.into())
+}
+
+/// Whether some letters of a text have to be made bold.
+pub(super) fn has_bold(text: &TextLayout) -> bool {
+    let mut lines = text.layout.lines();
+    lines.any(|line| line.runs().any(|run| run.synthesis().embolden()))
 }
 
 fn add_glyphs(cluster: &Cluster<'_, TextBrush>, mut left: f32, glyphs: &mut Vec<Glyph>) {

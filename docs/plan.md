@@ -374,7 +374,22 @@ Each phase is one pull request and ends with results to review.
       time.
     - Not done: the exact width of each column, which can be some pixels away from that of
       Chromium, and the borders of `col`.
-12. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
+12. **Letters and text of the styles.** Done, in `src/epub/letters.rs`,
+    `src/epub/generated.rs` and `src/epub/vertical.rs`.
+    - Small capitals are those of the font or, if it has none, the large letters with less
+      size. Such words are not cut with hyphens.
+    - Tabs go to their stops, and are not drawn as a box.
+    - Bold text is seen even if the font only has the usual letters.
+    - Counters (`Chapter IV`), the quotes of each language and any other text that a style
+      adds inside of another element of the line, which was lost: in one index, the commas
+      between its pages. That last text has the look of its element and not one of its own.
+    - After changing something, Blitz could move what is next to a `float`. It now places
+      the whole chapter again if there is any.
+    - In the first 40 pages of each chapter, 6 of 33 books change.
+    - A book with thousands of small capitals opens in 8% more time. The others need up to
+      4% more.
+    - Not done: the margins of the text that a style adds.
+13. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
     PDF there, so it does not disappear with this step alone.
     Tried with a prototype that speaks the protocol of that helper, only on Linux:
     - The tests that Hanni has for reading, continuous reading and thumbnails pass. One

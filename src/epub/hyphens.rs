@@ -26,8 +26,17 @@ const MAX_RULES: usize = 2000;
 /// Letters. As in Chromium, shorter words stay whole.
 const SHORTEST: usize = 5;
 /// Nobody reads these, or they show the text as it is.
-const NOT_TEXT: [&str; 8] = [
-    "style", "script", "svg", "math", "pre", "code", "textarea", "title",
+const NOT_TEXT: [&str; 9] = [
+    "style",
+    "script",
+    "svg",
+    "math",
+    "pre",
+    "code",
+    "textarea",
+    "title",
+    // Only a part of each word.
+    "minji-small",
 ];
 /// These stay whole unless the book says otherwise.
 const TITLES: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];

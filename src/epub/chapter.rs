@@ -17,7 +17,8 @@ use anyrender::{
 };
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{
-    Attribute, BaseDocument, DocumentConfig, NodeId, QualName, local_name, ns, util::Color,
+    Attribute, BaseDocument, CopyStyleGetters, DocumentConfig, Node, NodeId, QualName, local_name,
+    ns, util::Color,
 };
 use blitz_html::HtmlDocument;
 use blitz_traits::{
@@ -28,8 +29,11 @@ use blitz_traits::{
 use super::{
     direction, dom, emphasis, fonts,
     frames::{self, Frames},
+    generated,
     hyphens::{self, Wishes},
-    initials, limits,
+    initials,
+    letters::{self, Letters},
+    limits,
     math::{self, Formulas},
     package,
     pages::{self, Breaks, Page},
@@ -257,6 +261,11 @@ pub struct EpubChapter {
     formulas: Formulas,
     frames: Frames,
     tables: Tables,
+    letters: Letters,
+    /// Text from the styles, which is not part of the book.
+    added: Vec<NodeId>,
+    /// The elements with letters to make bold, and where their lines start.
+    bold: Vec<(NodeId, (f32, f32))>,
     /// Whether some letters have signs next to them.
     has_signs: bool,
     signs: Vec<emphasis::Placed>,
@@ -344,6 +353,7 @@ impl EpubChapter {
             ..Default::default()
         };
         emphasis::enable();
+        letters::enable();
         // Damaged books are read as browsers do with pages of the web.
         let is_xml = text.contains(XHTML) && xml::is_well_formed(&text);
         let mut document = if is_xml {
@@ -387,6 +397,9 @@ impl EpubChapter {
             formulas: Formulas::default(),
             frames: Frames::default(),
             tables: Tables::default(),
+            letters: Letters::default(),
+            added: Vec::new(),
+            bold: Vec::new(),
             has_signs: false,
             signs: Vec::new(),
             marks: Vec::new(),
@@ -400,7 +413,7 @@ impl EpubChapter {
             // Placing the text is the slowest part, so the style sheets go first.
             if waiting.is_empty() {
                 if is_placed {
-                    chapter.document.resolve_at_time_origin();
+                    chapter.resolve();
                 } else {
                     if styles.iter().any(|style| style.contains(":first-letter")) {
                         chapter.initials = initials::separate(&mut chapter.document, &styles);
@@ -412,6 +425,13 @@ impl EpubChapter {
                     }
                     chapter.apply_styles();
                     chapter.document.resolve_stylist(0.0);
+                    let (added, has_new) = generated::write(&mut chapter.document, &styles);
+                    let (letters, has_pieces) = Letters::prepare(&mut chapter.document);
+                    chapter.letters = letters;
+                    chapter.added = added;
+                    if has_new || has_pieces {
+                        chapter.document.resolve_stylist(0.0);
+                    }
                     chapter.frames = Frames::prepare(&mut chapter.document);
                     chapter.has_signs = emphasis::prepare(&mut chapter.document);
                     chapter.tables = Tables::prepare(&mut chapter.document, chapter.is_vertical);
@@ -467,11 +487,11 @@ impl EpubChapter {
                 }
             }
         }
-        chapter.place_formulas(true);
-        chapter.place_captions();
+        chapter.adjust(true);
         let mut ours = chapter.formulas.added.clone();
         ours.insert(chapter.style);
         ours.extend(&chapter.frames.added);
+        ours.extend(&chapter.added);
         chapter.text = Text::read(&chapter.document, &ours, hyphens);
         chapter.cut()?;
         chapter.text.show(&chapter.lines);
@@ -482,13 +502,25 @@ impl EpubChapter {
     fn arrange(&mut self) {
         self.tables.make_no_space(&mut self.document);
         self.apply_styles();
-        self.document.resolve_at_time_origin();
+        self.resolve();
     }
 
-    fn place_captions(&mut self) {
-        if self.tables.make_space(&mut self.document) {
-            self.document.resolve_at_time_origin();
+    /// Gives everything its place. After changing some elements, Blitz remembers the places of the
+    /// others, but not that those next to a `float` depend on it.
+    fn resolve(&mut self) {
+        let is_floating = |node: &Node| {
+            let style = node.primary_styles();
+            style.is_some_and(|style| style.clone_float().is_floating())
+        };
+        if dom::elements(&self.document).any(is_floating) {
+            let all: Vec<_> = dom::elements(&self.document).map(|node| node.id).collect();
+            for element in all {
+                if let Some(node) = self.document.get_node_mut(element) {
+                    node.clear_layout_cache();
+                }
+            }
         }
+        self.document.resolve_at_time_origin();
     }
 
     fn apply_styles(&mut self) {
@@ -515,11 +547,13 @@ impl EpubChapter {
             "*{writing-mode:horizontal-tb!important}".to_owned()
         };
         let css = format!(
-            "{}\n{own}\n{turn}\n{}{}{}{}{}{}",
+            "{}\n{own}\n{turn}\n{}{}{}{}{}{}{}{}",
             self.initials,
             frames::CSS,
             emphasis::CSS,
             tables::CSS,
+            generated::CSS,
+            letters::CSS,
             direction::CSS,
             ruby::CSS,
             math::CSS
@@ -533,18 +567,22 @@ impl EpubChapter {
         self.document.upsert_stylesheet_for_node(self.style);
     }
 
-    /// Puts the formulas in their places. `are_new` says that their letters may have
-    /// changed.
-    fn place_formulas(&mut self, are_new: bool) {
-        if self.formulas.is_empty() {
-            return;
-        }
-        if are_new {
+    /// Corrects what depends on the places that everything has. `are_new` says that the
+    /// letters may have changed.
+    fn adjust(&mut self, are_new: bool) {
+        let mut has_changed = are_new && self.letters.fit(&mut self.document);
+        if are_new && !self.formulas.is_empty() {
             self.formulas.place(&mut self.document);
-            self.document.resolve_at_time_origin();
+            has_changed = true;
         }
-        if self.formulas.fit(&mut self.document) {
-            self.document.resolve_at_time_origin();
+        if has_changed {
+            self.resolve();
+        }
+        if !self.formulas.is_empty() && self.formulas.fit(&mut self.document) {
+            self.resolve();
+        }
+        if self.tables.make_space(&mut self.document) {
+            self.resolve();
         }
     }
 
@@ -610,6 +648,14 @@ impl EpubChapter {
             self.frames.find(&self.document, self.lines.texts());
         }
         self.tables.find(&self.document, &mut self.lines);
+        let has_bold = |element: NodeId| {
+            let node = self.document.get_node(element);
+            let element = node.and_then(|node| node.element_data());
+            let text = element.and_then(|element| element.inline_layout_data.as_ref());
+            text.is_some_and(|text| vertical::has_bold(text))
+        };
+        let texts = self.lines.texts().filter(|_| !self.is_vertical);
+        self.bold = texts.filter(|(element, _)| has_bold(*element)).collect();
         if self.has_signs {
             let (combined, is_vertical) = (&self.combined, self.is_vertical);
             self.signs = emphasis::place(&self.document, self.lines.texts(), combined, is_vertical);
@@ -717,8 +763,7 @@ impl EpubChapter {
                 self.text.set_hyphens(hyphens);
             }
             self.arrange();
-            self.place_formulas(has_other_letters);
-            self.place_captions();
+            self.adjust(has_other_letters);
             self.cut()
         })
     }
@@ -1124,6 +1169,7 @@ impl EpubChapter {
             view: place,
             seen: (top, bottom),
             is_vertical,
+            only_bold: false,
         };
         let find = |node| lines.place(node);
         let seen = (top, bottom);
@@ -1132,6 +1178,14 @@ impl EpubChapter {
         let readings = lines.readings.iter();
         let readings = readings.map(|placed| (placed.node, placed.start));
         for (element, start) in texts.chain(readings) {
+            writer.write(scene, element, start);
+        }
+        // Over the same letters, which Blitz has drawn.
+        let writer = Writer {
+            only_bold: true,
+            ..writer
+        };
+        for &(element, start) in &self.bold {
             writer.write(scene, element, start);
         }
     }

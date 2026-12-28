@@ -190,14 +190,8 @@ impl Look {
 }
 
 fn is_chinese(document: &BaseDocument, node: &Node) -> bool {
-    let mut next = Some(node);
-    while let Some(node) = next {
-        if let Some(language) = node.attr(local_name!("lang")) {
-            return language.to_ascii_lowercase().starts_with("zh");
-        }
-        next = node.parent.and_then(|parent| document.get_node(parent));
-    }
-    false
+    let language = dom::language(document, node);
+    language.is_some_and(|language| language.to_ascii_lowercase().starts_with("zh"))
 }
 
 /// A sign in its place.

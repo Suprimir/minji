@@ -5,7 +5,7 @@
 //! Finds elements of a chapter. Blitz can do it too, but to go from an element to the
 //! next one it counts all their siblings, which takes seconds with some thousands.
 
-use blitz_dom::{BaseDocument, Node, NodeId};
+use blitz_dom::{BaseDocument, Node, NodeId, local_name};
 
 use super::css;
 
@@ -37,6 +37,18 @@ pub(super) fn first_named(document: &BaseDocument, name: &str) -> Option<NodeId>
 fn is_named(node: &Node, names: &[&str]) -> bool {
     let element = node.element_data();
     element.is_some_and(|element| names.contains(&&*element.name.local))
+}
+
+/// The language of an element, as in `en-US`.
+pub(super) fn language<'a>(document: &'a BaseDocument, node: &'a Node) -> Option<&'a str> {
+    let mut next = Some(node);
+    while let Some(node) = next {
+        if let Some(language) = node.attr(local_name!("lang")) {
+            return Some(language);
+        }
+        next = node.parent.and_then(|parent| document.get_node(parent));
+    }
+    None
 }
 
 /// The elements that some selectors of the book choose. None if they are not valid.
