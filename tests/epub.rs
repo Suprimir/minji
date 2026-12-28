@@ -1446,3 +1446,57 @@ fn draws_a_frame_around_some_words() {
     assert_eq!((count(RED), count([0, 0, 255])), (3, 3));
     assert!(count([0, 255, 0]) > 24);
 }
+
+#[test]
+fn draws_signs_next_to_the_letters() {
+    // The signs are red, and the letters are not.
+    let look = |start: &str, style: &str, text: &str| {
+        let chapter = format!(
+            "<html><head><link rel='stylesheet' href='a.css'/>\
+             <style>{start}body{{font:40px/2 serif;margin:0}}</style></head>\
+             <body><p style='margin:0'>\u{4e00}<b>{text}</b></p></body></html>"
+        );
+        let sheet = format!("b{{font-weight:normal;-epub-text-emphasis-color:red;{style}}}");
+        let sheet = [("OPS/text/a.css", sheet.as_bytes())];
+        let (mut book, mut layout) = with_chapter(&chapter, &sheet);
+        (layout.width, layout.height) = (300.0, 300.0);
+        let mut chapter = book.chapter(0, &layout).unwrap();
+        let letter = chapter.bounds(3..6)[0];
+        let image = chapter.draw(0.0, 300.0).unwrap();
+        let mut places = Vec::new();
+        for y in 0..image.height() {
+            for x in 0..image.width() {
+                if pixel(&image, x, y) == RED {
+                    places.push((x as f32, y as f32));
+                }
+            }
+        }
+        (places, letter)
+    };
+    let dot = "-epub-text-emphasis-style:filled circle";
+    let (places, letter) = look("", dot, "\u{4e8c}");
+    assert!(places.len() > 80);
+    let is_over = |&(x, y): &(f32, f32)| {
+        (letter.left..letter.right).contains(&x) && y < f32::midpoint(letter.top, letter.bottom)
+    };
+    assert!(places.iter().all(is_over));
+    // Each letter has one, but not the signs of the text nor the spaces.
+    let one = places.len();
+    let (places, _) = look("", dot, "\u{4e8c} \u{4e09}\u{3002}");
+    assert!(places.len().abs_diff(one * 2) < 20);
+    assert!(look("", "", "\u{4e8c}").0.is_empty());
+    assert!(
+        look("", "-epub-text-emphasis-style:none", "\u{4e8c}")
+            .0
+            .is_empty()
+    );
+    let under = format!("{dot};-epub-text-emphasis-position:under right");
+    let (places, letter) = look("", &under, "\u{4e8c}");
+    let middle = f32::midpoint(letter.top, letter.bottom);
+    assert!(!places.is_empty() && places.iter().all(|&(_, y)| y > middle));
+    // At the right of vertical text.
+    let vertical = "html{-epub-writing-mode:vertical-rl}";
+    let (places, letter) = look(vertical, dot, "\u{4e8c}");
+    let middle = f32::midpoint(letter.left, letter.right);
+    assert!(!places.is_empty() && places.iter().all(|&(x, _)| x > middle));
+}

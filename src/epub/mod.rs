@@ -7,6 +7,7 @@ mod css;
 mod direction;
 mod dom;
 mod drawing;
+mod emphasis;
 mod fonts;
 mod frames;
 mod hyphens;

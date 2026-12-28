@@ -297,7 +297,7 @@ Each phase is one pull request and ends with results to review.
        are not copied, and searching for them does not give a place.
      - A vertical chapter of 45 pages opens in 45 ms. It took 1.2 seconds before the
        change in the fonts, below.
-     - Emphasis dots are not drawn yet. Vertical text from left to right, as in
+     - Vertical text from left to right, as in
        Mongolian, and a vertical box inside of a horizontal chapter are drawn
        horizontal.
    - **Formulas.** Done, in `src/epub/math.rs`. Blitz writes and measures each letter of
@@ -354,7 +354,14 @@ Each phase is one pull request and ends with results to review.
    - Not done: a paragraph with more than 6000 elements in its lines stays as before, the
      borders are not drawn in vertical text, and in an English paragraph marked as Arabic
      the space can go to the other side.
-10. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
+10. **Emphasis signs.** Done, in `src/epub/emphasis.rs`: the dots, circles, triangles or
+    drops next to each letter that Japanese and Chinese use as others use italics, over or
+    under horizontal text and at the side of vertical text. The styles already knew them,
+    but it had to be turned on, also for the names with `-epub-` that books use.
+    - Of 33 public books only one uses them, and only its pages change.
+    - A line with little space can have them very close to the one above. Letters with a
+      reading over them have no sign at that side.
+11. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
     PDF there, so it does not disappear with this step alone.
     Tried with a prototype that speaks the protocol of that helper, only on Linux:
     - The tests that Hanni has for reading, continuous reading and thumbnails pass. One

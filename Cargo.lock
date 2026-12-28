@@ -1543,6 +1543,7 @@ dependencies = [
  "sha1",
  "skrifa 0.50.0",
  "stylo",
+ "stylo_static_prefs",
  "unicode-normalization",
  "usvg",
  "zip",

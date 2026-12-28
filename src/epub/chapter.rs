@@ -26,7 +26,7 @@ use blitz_traits::{
 };
 
 use super::{
-    direction, dom, fonts,
+    direction, dom, emphasis, fonts,
     frames::{self, Frames},
     hyphens::{self, Wishes},
     initials, limits,
@@ -255,6 +255,9 @@ pub struct EpubChapter {
     combined: HashSet<NodeId>,
     formulas: Formulas,
     frames: Frames,
+    /// Whether some letters have signs next to them.
+    has_signs: bool,
+    signs: Vec<emphasis::Placed>,
     /// With the place of each one.
     marks: Vec<(EpubMark, Vec<Rect>)>,
 }
@@ -338,6 +341,7 @@ impl EpubChapter {
             font_ctx: Some(fonts::context()),
             ..Default::default()
         };
+        emphasis::enable();
         // Damaged books are read as browsers do with pages of the web.
         let is_xml = text.contains(XHTML) && xml::is_well_formed(&text);
         let mut document = if is_xml {
@@ -348,6 +352,7 @@ impl EpubChapter {
 
         limits::check(&document)?;
         limits::empty_endless(&mut document);
+        emphasis::rename_inside(&mut document);
         smooth_letters(&mut document);
         direction::decide(&mut document);
         let page = match design {
@@ -379,6 +384,8 @@ impl EpubChapter {
             combined: HashSet::new(),
             formulas: Formulas::default(),
             frames: Frames::default(),
+            has_signs: false,
+            signs: Vec::new(),
             marks: Vec::new(),
         };
         let (mut files, mut size, mut pixels) = (0, 0, 0);
@@ -403,6 +410,7 @@ impl EpubChapter {
                     chapter.apply_styles();
                     chapter.document.resolve_stylist(0.0);
                     chapter.frames = Frames::prepare(&mut chapter.document);
+                    chapter.has_signs = emphasis::prepare(&mut chapter.document);
                     chapter.readings = ruby::prepare(&mut chapter.document, chapter.is_vertical);
                     if !chapter.is_vertical {
                         chapter.formulas = Formulas::prepare(&mut chapter.document);
@@ -442,6 +450,11 @@ impl EpubChapter {
                 match content {
                     Some(bytes) if files <= MAX_FILES && size + bytes.len() <= MAX_BYTES => {
                         size += bytes.len();
+                        let bytes = if is_style {
+                            emphasis::rename(bytes)
+                        } else {
+                            bytes
+                        };
                         styles.extend(sheet);
                         handler.bytes(address, Bytes::from(bytes));
                     }
@@ -489,9 +502,10 @@ impl EpubChapter {
             "*{writing-mode:horizontal-tb!important}".to_owned()
         };
         let css = format!(
-            "{}\n{own}\n{turn}\n{}{}{}{}",
+            "{}\n{own}\n{turn}\n{}{}{}{}{}",
             self.initials,
             frames::CSS,
+            emphasis::CSS,
             direction::CSS,
             ruby::CSS,
             math::CSS
@@ -580,6 +594,10 @@ impl EpubChapter {
         self.lines = Lines::read(&self.document, &self.text, &self.readings, !self.is_fixed());
         if !self.is_vertical {
             self.frames.find(&self.document, self.lines.texts());
+        }
+        if self.has_signs {
+            let (combined, is_vertical) = (&self.combined, self.is_vertical);
+            self.signs = emphasis::place(&self.document, self.lines.texts(), combined, is_vertical);
         }
         self.pages = if let Some((_, bottom)) = self.page {
             vec![Page { top: 0.0, bottom }]
@@ -1072,6 +1090,13 @@ impl EpubChapter {
         let lines = &self.lines;
         let bottom = top + if is_vertical { width } else { height } as f32;
         self.frames.draw(scene, place, (top, bottom));
+        for sign in self
+            .signs
+            .iter()
+            .filter(|sign| sign.is_between(top, bottom))
+        {
+            sign.draw(scene, place);
+        }
         let hyphens = lines.hyphens.iter();
         for hyphen in hyphens.filter(|hyphen| hyphen.is_between(top, bottom)) {
             hyphen.draw(scene, top);

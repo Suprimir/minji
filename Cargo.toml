@@ -74,6 +74,8 @@ sha1 = { version = "0.11", default-features = false }
 skrifa = "0.50"
 # The one of Blitz, for the names of its values.
 stylo = { version = "=0.26.0", default-features = false }
+# To turn on what Blitz does not.
+style_config = { package = "stylo_static_prefs", version = "=0.26.0" }
 unicode-normalization = "0.1"
 # Only to look inside of the pictures that Blitz has read.
 usvg = { version = "=0.51.0", default-features = false, features = ["text"] }
