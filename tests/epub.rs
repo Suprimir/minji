@@ -386,6 +386,43 @@ fn draws_large_initials() {
     let image = book.chapter(0, &layout).unwrap().draw(0.0, 100.0).unwrap();
     assert_eq!(pixel(&image, 48, 75), BLUE);
     assert_eq!(pixel(&image, 48, 80), WHITE);
+
+    // Its line can be lower than those of the text, and then it does not push them.
+    let chapter = "<html><head><style>
+        p.first::first-letter{float:left;font-size:60px;line-height:0.1}</style></head>
+        <body><p class='first'>Once</p><p>Other</p></body></html>";
+    let (mut book, mut layout) = with_chapter(chapter, &[]);
+    layout.style = EpubStyle::Reader(ReaderStyle {
+        paragraph_space: Some(0.5),
+        ..ReaderStyle::default()
+    });
+    let chapter = book.chapter(0, &layout).unwrap();
+    let other = chapter.bounds(chapter.find("ther")[0].clone())[0];
+    let once = chapter.bounds(chapter.find("nce")[0].clone())[0];
+    assert!(other.left < once.left, "{once:?} {other:?}");
+}
+
+#[test]
+fn puts_the_same_space_between_paragraphs() {
+    let chapter = "<html><head><style>p{margin:70px 0;text-indent:50px}</style></head>
+        <body><p id='a'>One</p><p id='b'>Two</p></body></html>";
+    let (mut book, mut layout) = with_chapter(chapter, &[]);
+    let mut places = |space| {
+        layout.style = EpubStyle::Reader(ReaderStyle {
+            font_size: 20.0,
+            line_height: 1.5,
+            paragraph_space: space,
+            ..ReaderStyle::default()
+        });
+        let chapter = book.chapter(0, &layout).unwrap();
+        let top = |part| chapter.part_top(part).unwrap();
+        let left = chapter.bounds(chapter.find("Two")[0].clone())[0].left;
+        (top("b") - top("a"), left)
+    };
+    let (own, indented) = places(None);
+    let (same, left) = places(Some(0.5));
+    assert_eq!((own, same), (100.0, 40.0));
+    assert_eq!(indented - left, 50.0);
 }
 
 #[test]

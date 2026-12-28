@@ -52,8 +52,9 @@ pub(super) fn separate(document: &mut BaseDocument, styles: &[String]) -> String
             }
         }
         css.push_str(&format!(
-            "[{ATTRIBUTE}~=\"{number}\"]{{{}}}\n",
-            rule.declarations
+            "[{ATTRIBUTE}~=\"{number}\"]{{{}{}}}\n",
+            rule.declarations,
+            line_height(&rule.declarations)
         ));
     }
     let mut mutator = document.mutate();
@@ -62,6 +63,19 @@ pub(super) fn separate(document: &mut BaseDocument, styles: &[String]) -> String
         mutator.set_attribute(letter, name, &numbers);
     }
     css
+}
+
+/// The height of the line again, now over the one that the reader chose for the text. With
+/// that one, a large letter would push the lines around it.
+fn line_height(declarations: &str) -> String {
+    let own = declarations.split(';').rev().find_map(|declaration| {
+        let (name, value) = declaration.split_once(':')?;
+        let is_height = name.trim().eq_ignore_ascii_case("line-height");
+        is_height.then(|| value.split('!').next().unwrap_or(value).trim())
+    });
+    own.map_or(String::new(), |value| {
+        format!(";line-height:{value}!important")
+    })
 }
 
 /// The text with the first letter of an element, and where it is.

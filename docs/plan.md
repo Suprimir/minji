@@ -278,6 +278,17 @@ Each phase is one pull request and ends with results to review.
      public books open in 34 seconds and not in 235, with the same pages.
 7. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
    PDF there, so it does not disappear with this step alone.
+   Tried with a prototype that speaks the protocol of that helper, only on Linux:
+   - The tests that Hanni has for reading, continuous reading and thumbnails pass. One
+     asks for exactly the same pixels after moving, and one or two change by 1 of 255.
+   - Saved places: the text of 3242 of 3256 chapters is the same letter by letter. Of the
+     other 14, 13 have `CDATA` blocks, which Hanni does not count, and in one Chromium
+     counts a line break twice.
+   - In eight books, the first page takes 50 to 135 ms and not 446 to 1460, and memory is
+     36 to 144 MB and not 196 to 295. Turning pages is faster in all. Changing the size of
+     the letter is slower in four, by 12 to 25 ms.
+   - Minji needed two changes: the space between paragraphs that the reader chooses, and
+     large initials that do not push the lines around them.
 
 ## Hanni
 

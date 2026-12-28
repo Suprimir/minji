@@ -95,6 +95,9 @@ pub struct ReaderStyle {
     /// Cuts words at the end of the lines, in the languages that Minji knows how to. Without
     /// it, only where the book asks for it.
     pub hyphens: bool,
+    /// The space under each paragraph, as times the size of the letter. The first line then
+    /// starts like the others. Without it, both are as in the book.
+    pub paragraph_space: Option<f32>,
     /// Red, green and blue.
     pub paper: [u8; 3],
     pub ink: [u8; 3],
@@ -126,6 +129,7 @@ impl Default for ReaderStyle {
             line_height: 1.5,
             letter_spacing: 0.0,
             hyphens: false,
+            paragraph_space: None,
             paper: [255, 255, 255],
             ink: [0, 0, 0],
         }
@@ -139,6 +143,7 @@ impl EpubLayout {
             EpubStyle::Book { font_size } => values.push(*font_size),
             EpubStyle::Reader(style) => {
                 values.extend([style.font_size, style.line_height, style.letter_spacing]);
+                values.extend(style.paragraph_space);
             }
         }
         let fits = |side: f32| (1.0..=f32::from(u16::MAX)).contains(&(side * self.scale));
@@ -202,6 +207,12 @@ impl EpubLayout {
                     line = style.line_height,
                     spacing = style.letter_spacing,
                 );
+                if let Some(space) = style.paragraph_space {
+                    let _ = write!(
+                        css,
+                        "p{{text-indent:0!important;margin:0 0 {space}em!important}}"
+                    );
+                }
             }
         }
         css
