@@ -1542,6 +1542,7 @@ dependencies = [
  "rars",
  "sha1",
  "skrifa 0.50.0",
+ "stylo",
  "unicode-normalization",
  "usvg",
  "zip",

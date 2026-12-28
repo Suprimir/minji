@@ -8,6 +8,7 @@ mod direction;
 mod dom;
 mod drawing;
 mod fonts;
+mod frames;
 mod hyphens;
 mod initials;
 mod limits;

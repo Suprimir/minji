@@ -1349,3 +1349,100 @@ fn places_text_that_goes_to_the_other_side() {
         ("1a".into(), true)
     );
 }
+
+#[test]
+fn leaves_space_around_a_part_of_a_line() {
+    let open = |chapter: &str| {
+        let style = "<style>body{font:20px serif}p{margin:0}</style>";
+        let (mut book, mut layout) = with_chapter(&format!("{style}<body>{chapter}</body>"), &[]);
+        layout.width = 600.0;
+        book.chapter(0, &layout).unwrap()
+    };
+    let left = |chapter: &EpubChapter, word: &str| {
+        let found = chapter.find(word)[0].clone();
+        chapter.bounds(found)[0].left
+    };
+    let plain = open("<p>one <i>two</i> six</p>");
+    for (style, before, after) in [
+        ("margin:0 30px 0 1em", 20.0, 50.0),
+        ("padding-left:10%", 60.0, 60.0),
+        ("border-right:5px solid red", 0.0, 5.0),
+        ("border-left:5px none red", 0.0, 0.0),
+        ("margin-left:-10px", -10.0, -10.0),
+        ("display:inline-block;margin-left:7px", 7.0, 7.0),
+    ] {
+        // The spaces of the book do not count twice.
+        for text in ["two", "\n two\n "] {
+            let chapter = open(&format!("<p>one <i style='{style}'>{text}</i> six</p>"));
+            let moved = |word| left(&chapter, word) - left(&plain, word);
+            assert!(
+                (moved("two") - before).abs() < 0.6,
+                "{style} {}",
+                moved("two")
+            );
+            assert!(
+                (moved("six") - after).abs() < 0.6,
+                "{style} {}",
+                moved("six")
+            );
+        }
+    }
+    // The text and its places are still those of the book.
+    let chapter = open("<p>a<b style='margin:0 9px'> b </b>c</p>");
+    assert_eq!(chapter.text(), "a b c");
+    assert_eq!(chapter.copy(0..5), "a b c");
+    // It follows the size of the letters.
+    let mut chapter = open("<p>one <i style='margin-left:2em'>two</i></p>");
+    let mut layout = chapter.layout().clone();
+    let space = |chapter: &EpubChapter| left(chapter, "two") - left(chapter, "one");
+    let old = space(&chapter);
+    layout.style = EpubStyle::Reader(ReaderStyle {
+        font_size: 40.0,
+        ..Default::default()
+    });
+    chapter.set_layout(&layout).unwrap();
+    assert!(space(&chapter) > old + 30.0);
+}
+
+#[test]
+fn does_not_cut_a_line_next_to_a_frame() {
+    let words = "aa<b style='padding:0 3px'>bb</b>cc ".repeat(40);
+    let (mut book, layout) = with_chapter(&format!("<p>{words}</p>"), &[]);
+    let chapter = book.chapter(0, &layout).unwrap();
+    let text = chapter.text().to_owned();
+    let mut lines = Vec::new();
+    for (start, _) in text.match_indices("aabbcc") {
+        let bounds = chapter.bounds(start..start + 6);
+        assert!(bounds.iter().all(|part| part.top == bounds[0].top));
+        lines.push(bounds[0].top as i32);
+    }
+    lines.dedup();
+    assert!(lines.len() > 5);
+}
+
+#[test]
+fn draws_a_frame_around_some_words() {
+    let chapter = "<style>body{margin:0}p{margin:20px 0;font:20px serif;color:white}</style>\
+        <p>a <span style='border:3px solid red;border-bottom-color:blue;padding:4px 10px;\
+        background:#0f0'>b</span></p>";
+    let (mut book, layout) = with_chapter(chapter, &[]);
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    let letter = chapter.bounds(2..3)[0];
+    let image = chapter.draw(0.0, 100.0).unwrap();
+    let middle = f32::midpoint(letter.top, letter.bottom) as u32;
+    let (left, right) = (letter.left.round() as u32, letter.right.round() as u32);
+    for (x, color) in [
+        (left - 5, [0, 255, 0]),
+        (left - 12, RED),
+        (left - 16, WHITE),
+        (right + 5, [0, 255, 0]),
+        (right + 12, RED),
+        (right + 16, WHITE),
+    ] {
+        assert_eq!(pixel(&image, x, middle), color, "{x} {left} {right}");
+    }
+    let column: Vec<_> = (0..100).map(|y| pixel(&image, left - 5, y)).collect();
+    let count = |color| column.iter().filter(|&&other| other == color).count();
+    assert_eq!((count(RED), count([0, 0, 255])), (3, 3));
+    assert!(count([0, 255, 0]) > 24);
+}

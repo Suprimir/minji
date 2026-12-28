@@ -340,21 +340,33 @@ Each phase is one pull request and ends with results to review.
      15,187 of 15,211. The others have a sign there, as the Hebrew abbreviations with `"`.
    - The direction that a style sheet gives to a part of a line (`unicode-bidi`) is not
      followed. None of 36 books uses it.
-   - Found here, but in all languages: Blitz leaves out the margins, borders and padding
-     of a part of a line, such as a frame around some words.
-9. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
-   PDF there, so it does not disappear with this step alone.
-   Tried with a prototype that speaks the protocol of that helper, only on Linux:
-   - The tests that Hanni has for reading, continuous reading and thumbnails pass. One
-     asks for exactly the same pixels after moving, and one or two change by 1 of 255.
-   - Saved places: the text of 3242 of 3256 chapters is the same letter by letter. Of the
-     other 14, 13 have `CDATA` blocks, which Hanni does not count, and in one Chromium
-     counts a line break twice.
-   - In eight books, the first page takes 50 to 135 ms and not 446 to 1460, and memory is
-     36 to 144 MB and not 196 to 295. Turning pages is faster in all. Changing the size of
-     the letter is slower in four, by 12 to 25 ms.
-   - Minji needed two changes: the space between paragraphs that the reader chooses, and
-     large initials that do not push the lines around them.
+9. **Frames inside of a line.** Done, in `src/epub/frames.rs`. Blitz leaves out the
+   margins, borders and padding of a part of a line, such as the frame around some words,
+   the number of a verse or its space at the left. Minji adds an empty box at each end,
+   which is not part of the text, and draws the borders and the rest of the background.
+   - In the first 40 pages of each chapter, 9 of 33 books change. The others give the same.
+   - Against Chromium with the same font, in 13 of 14 chapters made for it all the words
+     are in the same place. The other has an element with only a space.
+   - In a chapter of The Waste Land, 99.8% of the words are now at the same distance from
+     the side, and not 88%.
+   - All the chapters of the book with most of them, 2014 with two styles, open in 32
+     seconds and not in 27.
+   - Not done: a paragraph with more than 6000 elements in its lines stays as before, the
+     borders are not drawn in vertical text, and in an English paragraph marked as Arabic
+     the space can go to the other side.
+10. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
+    PDF there, so it does not disappear with this step alone.
+    Tried with a prototype that speaks the protocol of that helper, only on Linux:
+    - The tests that Hanni has for reading, continuous reading and thumbnails pass. One
+      asks for exactly the same pixels after moving, and one or two change by 1 of 255.
+    - Saved places: the text of 3242 of 3256 chapters is the same letter by letter. Of the
+      other 14, 13 have `CDATA` blocks, which Hanni does not count, and in one Chromium
+      counts a line break twice.
+    - In eight books, the first page takes 50 to 135 ms and not 446 to 1460, and memory is
+      36 to 144 MB and not 196 to 295. Turning pages is faster in all. Changing the size of
+      the letter is slower in four, by 12 to 25 ms.
+    - Minji needed two changes: the space between paragraphs that the reader chooses, and
+      large initials that do not push the lines around them.
 
 ## Hanni
 

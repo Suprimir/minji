@@ -27,6 +27,7 @@ use blitz_traits::{
 
 use super::{
     direction, dom, fonts,
+    frames::{self, Frames},
     hyphens::{self, Wishes},
     initials, limits,
     math::{self, Formulas},
@@ -253,6 +254,7 @@ pub struct EpubChapter {
     is_vertical: bool,
     combined: HashSet<NodeId>,
     formulas: Formulas,
+    frames: Frames,
     /// With the place of each one.
     marks: Vec<(EpubMark, Vec<Rect>)>,
 }
@@ -376,6 +378,7 @@ impl EpubChapter {
             is_vertical: false,
             combined: HashSet::new(),
             formulas: Formulas::default(),
+            frames: Frames::default(),
             marks: Vec::new(),
         };
         let (mut files, mut size, mut pixels) = (0, 0, 0);
@@ -397,6 +400,9 @@ impl EpubChapter {
                     if chapter.is_vertical {
                         chapter.combined = vertical::find_combined(&mut chapter.document, &styles);
                     }
+                    chapter.apply_styles();
+                    chapter.document.resolve_stylist(0.0);
+                    chapter.frames = Frames::prepare(&mut chapter.document);
                     chapter.readings = ruby::prepare(&mut chapter.document, chapter.is_vertical);
                     if !chapter.is_vertical {
                         chapter.formulas = Formulas::prepare(&mut chapter.document);
@@ -446,6 +452,7 @@ impl EpubChapter {
         chapter.place_formulas(true);
         let mut ours = chapter.formulas.added.clone();
         ours.insert(chapter.style);
+        ours.extend(&chapter.frames.added);
         chapter.text = Text::read(&chapter.document, &ours, hyphens);
         chapter.cut()?;
         chapter.text.show(&chapter.lines);
@@ -454,6 +461,11 @@ impl EpubChapter {
 
     /// Applies our rules and places everything.
     fn arrange(&mut self) {
+        self.apply_styles();
+        self.document.resolve_at_time_origin();
+    }
+
+    fn apply_styles(&mut self) {
         let own = match self.page {
             // Other readers do not leave the space of browsers around the page.
             Some(_) => ":where(body){margin:0}".to_owned(),
@@ -477,8 +489,9 @@ impl EpubChapter {
             "*{writing-mode:horizontal-tb!important}".to_owned()
         };
         let css = format!(
-            "{}\n{own}\n{turn}\n{}{}{}",
+            "{}\n{own}\n{turn}\n{}{}{}{}",
             self.initials,
+            frames::CSS,
             direction::CSS,
             ruby::CSS,
             math::CSS
@@ -490,7 +503,6 @@ impl EpubChapter {
             self.document.mutate().set_node_text(text, &css);
         }
         self.document.upsert_stylesheet_for_node(self.style);
-        self.document.resolve_at_time_origin();
     }
 
     /// Puts the formulas in their places. `are_new` says that their letters may have
@@ -566,6 +578,9 @@ impl EpubChapter {
     fn cut(&mut self) -> Result<(), Error> {
         limits::check_drawing(&self.document)?;
         self.lines = Lines::read(&self.document, &self.text, &self.readings, !self.is_fixed());
+        if !self.is_vertical {
+            self.frames.find(&self.document, self.lines.texts());
+        }
         self.pages = if let Some((_, bottom)) = self.page {
             vec![Page { top: 0.0, bottom }]
         } else {
@@ -1056,6 +1071,7 @@ impl EpubChapter {
         }
         let lines = &self.lines;
         let bottom = top + if is_vertical { width } else { height } as f32;
+        self.frames.draw(scene, place, (top, bottom));
         let hyphens = lines.hyphens.iter();
         for hyphen in hyphens.filter(|hyphen| hyphen.is_between(top, bottom)) {
             hyphen.draw(scene, top);
