@@ -24,7 +24,7 @@ use parley::{
 use peniko::Fill;
 use skrifa::{FontRef, MetadataProvider};
 
-use super::{css, ruby};
+use super::{css, dom, ruby};
 use crate::Rect;
 
 /// From the baseline to the middle of a square letter, as times its size.
@@ -33,7 +33,7 @@ const MIDDLE: f32 = 0.38;
 /// Whether the book wants its text from top to bottom.
 pub(super) fn is_wanted(document: &BaseDocument, styles: &[String]) -> bool {
     let mut wanted = [None, None];
-    let roots = ["html", "body"].map(|name| document.query_selector(name).ok().flatten());
+    let roots = ["html", "body"].map(|name| dom::first_named(document, name));
     let read = |declarations: &str| {
         let all = css::declarations(declarations);
         let values = all.filter(|(name, _)| name.ends_with("writing-mode"));
@@ -45,7 +45,7 @@ pub(super) fn is_wanted(document: &BaseDocument, styles: &[String]) -> bool {
             let Some(is_vertical) = read(declarations) else {
                 return;
             };
-            let elements = document.query_selector_all(selectors).unwrap_or_default();
+            let elements = dom::chosen(document, selectors);
             for (root, wanted) in roots.iter().zip(&mut wanted) {
                 if root.is_some_and(|root| elements.contains(&root)) {
                     *wanted = Some(is_vertical);
@@ -71,7 +71,7 @@ pub(super) fn find_combined(document: &mut BaseDocument, styles: &[String]) -> H
             let mut all = css::declarations(declarations);
             if all.any(|(name, value)| name.contains("text-combine") && !value.starts_with("none"))
             {
-                combined.extend(document.query_selector_all(selectors).unwrap_or_default());
+                combined.extend(dom::chosen(document, selectors));
             }
         });
     }

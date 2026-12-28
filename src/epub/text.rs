@@ -18,6 +18,7 @@ use blitz_dom::{
 use parley::layout::{Cluster, ClusterSide, Line, PositionedLayoutItem};
 
 use super::{
+    dom,
     drawing::{self, Letter},
     hyphens::{Added, Hyphen},
     math,
@@ -125,7 +126,7 @@ impl Text {
         mut hyphens: HashMap<NodeId, Added>,
     ) -> Self {
         let mut text = Self::default();
-        let body = document.query_selector("body").ok().flatten();
+        let body = dom::first_named(document, "body");
         let Some(body) = body.or(document.try_root_element().map(|root| root.id)) else {
             return text;
         };

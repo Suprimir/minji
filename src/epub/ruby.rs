@@ -10,6 +10,8 @@ use std::collections::VecDeque;
 
 use blitz_dom::{BaseDocument, NodeData, NodeId, QualName, local_name, ns};
 
+use super::dom;
+
 /// Leaves each reading placed but not seen, and out of the way of the text.
 pub(super) const CSS: &str = "rp,rtc{display:none!important}ruby,rb{display:inline!important}\
     html body ruby{line-height:1.7!important}\
@@ -31,7 +33,7 @@ const MAX_TOGETHER: usize = 8;
 /// Finds the readings, and makes place for those longer than their letters.
 pub(super) fn prepare(document: &mut BaseDocument, is_vertical: bool) -> Vec<Reading> {
     let mut readings: Vec<Reading> = Vec::new();
-    for ruby in document.query_selector_all("ruby").unwrap_or_default() {
+    for ruby in dom::named(document, &["ruby"]) {
         if readings.len() > MAX_READINGS {
             break;
         }

@@ -15,9 +15,11 @@ use blitz_dom::{BaseDocument, NodeData, node::ImageData};
 use image::{ImageFormat, ImageReader};
 
 use super::{
-    css,
+    css, dom,
     drawing::{self, Work},
+    fonts,
     pages::places,
+    references,
 };
 use crate::{Error, Image, image::MAX_PIXELS, xml, xml::Element};
 
@@ -98,6 +100,15 @@ pub(super) fn check(document: &BaseDocument) -> Result<(), Error> {
     Ok(())
 }
 
+/// Empties the vector pictures that would never end, so the rest can be read.
+pub(super) fn empty_endless(document: &mut BaseDocument) {
+    for svg in dom::named(document, &["svg"]) {
+        if references::is_endless(document, svg) {
+            document.mutate().remove_and_drop_all_children(svg);
+        }
+    }
+}
+
 /// Looks at what would be too slow to draw, once everything has its place.
 pub(super) fn check_drawing(document: &BaseDocument) -> Result<(), Error> {
     let mut shadows = 0;
@@ -144,10 +155,9 @@ pub(super) struct Budget {
 
 impl Budget {
     pub fn new(document: &BaseDocument) -> Self {
-        let all = document.query_selector_all("*").unwrap_or_default();
         Self {
             start: Instant::now(),
-            elements: all.len(),
+            elements: dom::elements(document).count(),
             slow: 0,
         }
     }
@@ -178,7 +188,9 @@ pub(super) fn check_file(bytes: Vec<u8>, pixels: &mut u64) -> Option<Vec<u8>> {
         // A vector picture, a font or a style sheet.
         let is_svg = bytes.windows(4).take(4096).any(|part| part == b"<svg");
         let is_deep = is_svg && xml::measure(&xml::decode(&bytes)).0 > MAX_DEPTH;
-        return (!is_deep).then_some(bytes);
+        let is_too_much = is_deep || is_svg && references::is_file_endless(&bytes);
+        let is_too_much = is_too_much || fonts::is_useless(&bytes);
+        return (!is_too_much).then_some(bytes);
     };
     if format == ImageFormat::WebP {
         // Blitz does not know this format.

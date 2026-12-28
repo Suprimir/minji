@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use blitz_dom::{BaseDocument, NodeId};
 
-use super::{css, limits::Budget, math, vertical::Turn};
+use super::{css, dom, limits::Budget, math, vertical::Turn};
 use crate::Rect;
 
 const MAX_RULES: usize = 2000;
@@ -64,10 +64,14 @@ impl Breaks {
 pub(super) fn find_breaks(document: &BaseDocument, styles: &[String]) -> HashMap<NodeId, Breaks> {
     let mut breaks: HashMap<NodeId, Breaks> = HashMap::new();
     for (names, whole, after) in [
-        ("h1,h2,h3,h4,h5,h6", true, Break::Avoid),
-        ("figure", true, Break::Auto),
+        (
+            &["h1", "h2", "h3", "h4", "h5", "h6"][..],
+            true,
+            Break::Avoid,
+        ),
+        (&["figure"], true, Break::Auto),
     ] {
-        for element in document.query_selector_all(names).unwrap_or_default() {
+        for element in dom::named(document, names) {
             let before = Break::Auto;
             breaks.insert(
                 element,
@@ -87,16 +91,15 @@ pub(super) fn find_breaks(document: &BaseDocument, styles: &[String]) -> HashMap
                 return;
             }
             count += 1;
-            for element in document.query_selector_all(selectors).unwrap_or_default() {
+            for element in dom::chosen(document, selectors) {
                 breaks.entry(element).or_default().read(declarations);
             }
         });
     }
-    let own = document.query_selector_all("[style*=break-]");
-    for element in own.unwrap_or_default() {
-        let node = document.get_node(element);
-        if let Some(style) = node.and_then(|node| node.attr(blitz_dom::local_name!("style"))) {
-            breaks.entry(element).or_default().read(style);
+    for node in dom::elements(document) {
+        let style = node.attr(blitz_dom::local_name!("style"));
+        if let Some(style) = style.filter(|style| style.contains("break-")) {
+            breaks.entry(node.id).or_default().read(style);
         }
     }
     breaks

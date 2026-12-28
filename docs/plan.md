@@ -51,9 +51,9 @@ and Kindle support stay in Hanni.
    instructions come from `fearless_simd`, which keeps it inside. In that code
    write the steps as `#[inline(always)]` functions, not as large closures, or
    they lose those instructions.
-2. **PDF.** Done, except replacing the helper of Hanni. See [below](#pdf).
-3. **EPUB.** In progress: it opens books, but does not draw them. The CSS that books
-   really use, not a whole browser. This is the largest step. See [below](#epub).
+2. **PDF.** Done, and used by Hanni. See [below](#pdf).
+3. **EPUB.** Done, and used by Hanni: the CSS that books really use, not a whole browser.
+   See [below](#epub).
 4. **CBR.** Done in `src/rar.rs`, the only file that knows about the `rars` crate, so that
    it can be replaced with our own reader when Minji is more complete.
    - `rars` (Apache-2.0) has some `unsafe`, while our code still has none, and is young: the
@@ -69,6 +69,12 @@ and Kindle support stay in Hanni.
    - The prototype passes the tests of Hanni with both formats and without libarchive.
    - Not supported: passwords and comics in several parts, which give an error.
    - Still missing: trying comics made with WinRAR by other people.
+
+Hanni uses Minji for all of them, without Qt WebEngine, Poppler nor libarchive. Now the
+known failures go first, and then a first version with a stable API.
+
+What makes a file for the user, such as converting a book to PDF, belongs in Hanni. Minji
+could say what each page has, with its letters and their places, so that Hanni writes it.
 
 The program also saves a page as an image, to test and compare results, and
 `cargo run --release --example speed -- FILE` measures the speed.
@@ -254,9 +260,7 @@ Each phase is one pull request and ends with results to review.
    - The pages of the public books are the same as before the limits.
    - A chapter can have 64 levels; the deepest found has 24. With 100, the smallest
      stack of a main thread, that of Windows, overflowed.
-   - A damaged font can make a page give an error instead of being drawn without it.
-   - Thousands of `float` boxes, or a counter in each of thousands of elements, still
-     take seconds. The separate process stays necessary.
+   - The separate process stays necessary: some chapters still take seconds.
 6. **What is left**, in several pull requests:
    - **Fixed design and vector pictures.** Done, in `src/epub/chapter.rs` and
      `src/epub/drawing.rs`. A page with a fixed design has the size that the book says,
@@ -268,7 +272,7 @@ Each phase is one pull request and ends with results to review.
      - In 29 pages of three books, against Chromium with the same size, less than 0.7%
        of the pixels are clearly different.
      - Of 4000 more damaged books, none crashed or took 30 seconds. Masks inside of
-       masks can still take 37 seconds to be refused.
+       masks could still take 37 seconds to be refused. See the next step.
      - Two pages side by side are left to the program that shows them.
    - **Hyphens.** Done, in `src/epub/hyphens.rs`, with the patterns of `hypher`. Words
      are cut where the book asks for it, or in all the text if the reader does, which
@@ -309,7 +313,23 @@ Each phase is one pull request and ends with results to review.
    - **Fonts.** In `src/epub/fonts.rs`. When a book said its language, the system was
      asked for a font for each piece of text. Asking once before, all the chapters of 33
      public books open in 34 seconds and not in 235, with the same pages.
-7. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
+7. **Slow and damaged books.** Done, in `src/epub/dom.rs`, `src/epub/references.rs` and
+   `src/epub/fonts.rs`. The slowest of 161 chapters made to attack took 40 seconds and now
+   takes 7. All together they took 204 seconds and now 84.
+   - Finding elements with Blitz takes a time that grows with the square of how many are
+     together, so Minji goes through them itself: 50,000 `float` boxes open in 1.4 seconds
+     and not in 25.
+   - The parts of an SVG picture are counted before reading it, as many times as they are
+     used. One that would never end is left out and the rest of the chapter can be read.
+   - A letter that cannot be drawn is left out, not the whole page. Of 6000 damaged fonts,
+     214 gave an error before and now none.
+   - The 3171 chapters of the public books, with two styles, give the same in
+     their first 40 pages.
+   - Of 4000 more damaged books, none crashed or took more than 6 seconds. In 9 of them
+     Blitz failed to place a chapter, which gives an error.
+   - Still slow: thousands of readings (`<ruby>`) in one paragraph, up to 7 seconds, and
+     formulas with 60,000 letters, 4.
+8. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
    PDF there, so it does not disappear with this step alone.
    Tried with a prototype that speaks the protocol of that helper, only on Linux:
    - The tests that Hanni has for reading, continuous reading and thumbnails pass. One

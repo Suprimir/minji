@@ -7,7 +7,7 @@
 
 use blitz_dom::{Attribute, BaseDocument, NodeData, NodeId, QualName, local_name, ns};
 
-use super::{css, limits::Budget};
+use super::{css, dom, limits::Budget};
 
 const MAX_RULES: usize = 200;
 const MAX_LETTERS: usize = 5000;
@@ -32,10 +32,7 @@ pub(super) fn separate(document: &mut BaseDocument, styles: &[String]) -> String
         if !budget.allows(&rule.selector) {
             continue;
         }
-        let Ok(elements) = document.query_selector_all(&rule.selector) else {
-            continue;
-        };
-        for element in elements {
+        for element in dom::chosen(document, &rule.selector) {
             if letters.len() == MAX_LETTERS {
                 break;
             }

@@ -1253,3 +1253,55 @@ fn writes_formulas() {
     // Those that make no sense do not matter.
     open("<mfrac/><msup/><mroot/><mtable/><mfenced/><mmultiscripts/><munderover/><mtr/>");
 }
+
+#[test]
+fn draws_the_rest_of_a_page_with_a_damaged_font() {
+    let chapter = "<html><head><style>@font-face{font-family:F;src:url(f.otf)}\
+        p{font:200px F;margin:0;color:red}div{height:50px;background:blue}</style></head>\
+        <body><p>\u{2022}</p><div></div></body></html>";
+    let count = |font: &[u8]| {
+        let (mut book, mut layout) = with_chapter(chapter, &[("OPS/text/f.otf", font)]);
+        layout.height = 400.0;
+        let mut chapter = book.chapter(0, &layout).unwrap();
+        let image = chapter.draw_page(0).unwrap();
+        let pixels = image.rgba().as_chunks::<4>().0;
+        let of = |color| pixels.iter().filter(|&&pixel| pixel == color).count();
+        assert_eq!(of([0, 0, 255, 255]), 50 * 200);
+        of([255, 0, 0, 255])
+    };
+    let whole = blitz_dom::BULLET_FONT;
+    let red = count(whole);
+    assert!(red > 1000);
+    let place = |bytes: &[u8]| {
+        let mut all = whole.windows(bytes.len());
+        all.position(|part| part == bytes).unwrap()
+    };
+    // The start of the drawing of the letter.
+    let mut damaged = whole.to_vec();
+    let start = place(&[0xf6, 0xf8, 0x2c, 0xf7, 0x4b, 0x15]);
+    damaged[start..start + 300].fill(10);
+    assert_eq!(count(&damaged), 0);
+    // The size of its letters: another font is used.
+    let mut damaged = whole.to_vec();
+    damaged[place(b"head")] = b'x';
+    assert!(![0, red].contains(&count(&damaged)));
+}
+
+#[test]
+fn leaves_out_drawings_that_never_end() {
+    let masks: String = (0..40)
+        .map(|level| {
+            let used = format!("<rect mask='url(#m{})' width='9' height='9'/>", level + 1);
+            format!("<mask id='m{level}'>{}</mask>", used.repeat(2))
+        })
+        .collect();
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'>{masks}\
+         <rect mask='url(#m0)' width='50' height='50'/></svg>"
+    );
+    let chapter = format!("<p>Before</p>{svg}<img src='a.svg'/><p>After</p>");
+    let (mut book, layout) = with_chapter(&chapter, &[("OPS/text/a.svg", svg.as_bytes())]);
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    assert_eq!(chapter.find("After").len(), 1);
+    chapter.draw_page(0).unwrap();
+}

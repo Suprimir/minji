@@ -21,6 +21,7 @@ use parley::layout::PositionedLayoutItem;
 use peniko::Fill;
 use skrifa::{FontRef, GlyphId, MetadataProvider, instance::Size as FontSize, raw::types::F2Dot14};
 
+use super::dom;
 use crate::Rect;
 
 /// Hides what is not for reading, and leaves each letter out of the lines.
@@ -224,7 +225,7 @@ impl Formulas {
     /// Reads the formulas, before anything is placed.
     pub fn prepare(document: &mut BaseDocument) -> Self {
         let mut formulas = Self::default();
-        for node in document.query_selector_all("math").unwrap_or_default() {
+        for node in dom::named(document, &["math"]) {
             if is_inside(document, node) {
                 continue;
             }

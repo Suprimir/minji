@@ -4,6 +4,7 @@
 
 mod chapter;
 mod css;
+mod dom;
 mod drawing;
 mod fonts;
 mod hyphens;
@@ -14,6 +15,7 @@ mod package;
 mod pages;
 mod path;
 mod protection;
+mod references;
 mod ruby;
 mod text;
 mod vertical;

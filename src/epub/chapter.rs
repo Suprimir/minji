@@ -26,7 +26,7 @@ use blitz_traits::{
 };
 
 use super::{
-    fonts,
+    dom, fonts,
     hyphens::{self, Wishes},
     initials, limits,
     math::{self, Formulas},
@@ -345,6 +345,7 @@ impl EpubChapter {
         };
 
         limits::check(&document)?;
+        limits::empty_endless(&mut document);
         smooth_letters(&mut document);
         let page = match design {
             Design::Free => None,
@@ -977,63 +978,38 @@ impl EpubChapter {
         } else {
             (kurbo::Affine::translate((0.0, -f64::from(top))), (0.0, top))
         };
-        let (lines, formulas) = (&self.lines, &self.formulas);
-        let (combined, is_vertical) = (&self.combined, self.is_vertical);
-        let mut rgba = guard(|| {
-            let document: &mut BaseDocument = &mut self.document;
-            document.set_viewport_scroll(blitz_dom::Point {
-                x: f64::from(scroll.0) / f64::from(scale),
-                y: f64::from(scroll.1) / f64::from(scale),
-            });
+        let view = View {
+            place: view,
+            top,
+            width,
+            height,
+            paper: Color::from_rgb8(red, green, blue),
+        };
+        self.document.set_viewport_scroll(blitz_dom::Point {
+            x: f64::from(scroll.0) / f64::from(scale),
+            y: f64::from(scroll.1) / f64::from(scale),
+        });
+        let quick = guard(|| {
+            let draw = |scene: &mut _| self.compose(scene, &view);
             Ok(render_to_buffer::<VelloCpuImageRenderer, _>(
-                |scene| {
-                    let page = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
-                    let paper = Color::from_rgb8(red, green, blue);
-                    scene.fill(
-                        peniko::Fill::NonZero,
-                        kurbo::Affine::IDENTITY,
-                        paper,
-                        None,
-                        &page,
-                        anyrender::AntiAliasing::default(),
-                    );
-                    if is_vertical {
-                        // Blitz would draw the letters as if they were not turned.
-                        let mut boxes = Scene::new();
-                        blitz_paint::paint_scene(&mut boxes, document, 1.0, width, height, 0, 0);
-                        let is_text = |command: &_| matches!(command, RenderCommand::GlyphRun(_));
-                        boxes.commands.retain(|command| !is_text(command));
-                        scene.append_scene(boxes, kurbo::Affine::IDENTITY);
-                    } else {
-                        blitz_paint::paint_scene(scene, document, 1.0, width, height, 0, 0);
-                    }
-                    let bottom = top + if is_vertical { width } else { height } as f32;
-                    let hyphens = lines.hyphens.iter();
-                    for hyphen in hyphens.filter(|hyphen| hyphen.is_between(top, bottom)) {
-                        hyphen.draw(scene, top);
-                    }
-                    let writer = Writer {
-                        document,
-                        combined,
-                        view,
-                        seen: (top, bottom),
-                        is_vertical,
-                    };
-                    let place = |node| lines.place(node);
-                    formulas.draw(scene, document, place, view, (top, bottom));
-                    let texts = lines.texts().filter(|_| is_vertical);
-                    let readings = lines
-                        .readings
-                        .iter()
-                        .map(|placed| (placed.node, placed.start));
-                    for (element, start) in texts.chain(readings) {
-                        writer.write(scene, element, start);
-                    }
-                },
-                width,
-                height,
+                draw, width, height,
             ))
+        });
+        // One letter that cannot be drawn is enough to fail. It is rare, so they are only
+        // looked at then.
+        let mut rgba = quick.or_else(|_| {
+            guard(|| {
+                let mut scene = Scene::new();
+                self.compose(&mut scene, &view);
+                fonts::remove_damaged(&mut scene);
+                let draw =
+                    |all: &mut _| PaintScene::append_scene(all, scene, kurbo::Affine::IDENTITY);
+                Ok(render_to_buffer::<VelloCpuImageRenderer, _>(
+                    draw, width, height,
+                ))
+            })
         })?;
+        let view = view.place;
         for (mark, bounds) in &self.marks {
             for bounds in bounds {
                 let [left, top, right, bottom] =
@@ -1045,6 +1021,70 @@ impl EpubChapter {
         }
         Ok(rgba)
     }
+
+    /// Draws everything but the marks.
+    fn compose(&mut self, scene: &mut impl PaintScene, view: &View) {
+        let &View {
+            place,
+            top,
+            width,
+            height,
+            paper,
+        } = view;
+        let is_vertical = self.is_vertical;
+        let page = kurbo::Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+        scene.fill(
+            peniko::Fill::NonZero,
+            kurbo::Affine::IDENTITY,
+            paper,
+            None,
+            &page,
+            anyrender::AntiAliasing::default(),
+        );
+        let document: &mut BaseDocument = &mut self.document;
+        if is_vertical {
+            // Blitz would draw the letters as if they were not turned.
+            let mut boxes = Scene::new();
+            blitz_paint::paint_scene(&mut boxes, document, 1.0, width, height, 0, 0);
+            let is_text = |command: &_| matches!(command, RenderCommand::GlyphRun(_));
+            boxes.commands.retain(|command| !is_text(command));
+            scene.append_scene(boxes, kurbo::Affine::IDENTITY);
+        } else {
+            blitz_paint::paint_scene(scene, document, 1.0, width, height, 0, 0);
+        }
+        let lines = &self.lines;
+        let bottom = top + if is_vertical { width } else { height } as f32;
+        let hyphens = lines.hyphens.iter();
+        for hyphen in hyphens.filter(|hyphen| hyphen.is_between(top, bottom)) {
+            hyphen.draw(scene, top);
+        }
+        let writer = Writer {
+            document,
+            combined: &self.combined,
+            view: place,
+            seen: (top, bottom),
+            is_vertical,
+        };
+        let find = |node| lines.place(node);
+        let seen = (top, bottom);
+        self.formulas.draw(scene, document, find, place, seen);
+        let texts = lines.texts().filter(|_| is_vertical);
+        let readings = lines.readings.iter();
+        let readings = readings.map(|placed| (placed.node, placed.start));
+        for (element, start) in texts.chain(readings) {
+            writer.write(scene, element, start);
+        }
+    }
+}
+
+/// What is drawn of a chapter, in pixels of the image.
+struct View {
+    /// From the places of the lines to the image.
+    place: kurbo::Affine,
+    top: f32,
+    width: u32,
+    height: u32,
+    paper: Color,
 }
 
 /// Changes the colors of a rectangle of the image. The most common color there is the
@@ -1085,25 +1125,27 @@ fn paint_mark(rgba: &mut [u8], width: u32, mark: &EpubMark, bounds: kurbo::Rect)
 /// Blitz leaves its edges rough.
 fn smooth_letters(document: &mut BaseDocument) {
     let name = QualName::new(None, ns!(), "text-rendering".into());
-    let all = document.query_selector_all("[text-rendering]");
-    for element in all.unwrap_or_default() {
+    let all = dom::elements(document).filter(|node| node.attr(name.local.clone()).is_some());
+    let all: Vec<_> = all.map(|node| node.id).collect();
+    for element in all {
         document.mutate().clear_attribute(element, name.clone());
     }
 }
 
 /// The size of the page that the chapter gives.
 fn declared_size(document: &BaseDocument) -> Option<(f32, f32)> {
-    let all = document.query_selector_all("meta[name=viewport i]").ok()?;
-    all.iter().find_map(|&meta| {
+    let is_viewport = |name: &str| name.eq_ignore_ascii_case("viewport");
+    dom::named(document, &["meta"]).iter().find_map(|&meta| {
         let meta = document.get_node(meta)?;
+        meta.attr(local_name!("name"))
+            .filter(|name| is_viewport(name))?;
         package::page_size(meta.attr(local_name!("content"))?)
     })
 }
 
 /// The style sheets written inside the chapter.
 fn own_styles(document: &BaseDocument) -> Vec<String> {
-    let styles = document.query_selector_all("style").unwrap_or_default();
-    styles
+    dom::named(document, &["style"])
         .iter()
         .filter_map(|&style| Some(document.get_node(style)?.text_content()))
         .collect()
@@ -1114,12 +1156,13 @@ fn alternate_styles(document: &BaseDocument, address: &str) -> Vec<Url> {
     let Ok(address) = Url::parse(address) else {
         return Vec::new();
     };
-    let links = document.query_selector_all("link[rel~=alternate i]");
-    links
-        .unwrap_or_default()
+    let is_alternate = |kind: &str| kind.eq_ignore_ascii_case("alternate");
+    dom::named(document, &["link"])
         .iter()
         .filter_map(|&link| {
             let link = document.get_node(link)?.element_data()?;
+            let mut kinds = link.attr(local_name!("rel"))?.split_whitespace();
+            kinds.any(is_alternate).then_some(())?;
             address.join(link.attr(local_name!("href"))?).ok()
         })
         .collect()
@@ -1129,7 +1172,7 @@ fn alternate_styles(document: &BaseDocument, address: &str) -> Vec<Url> {
 fn add_style(document: &mut BaseDocument) -> Result<NodeId, Error> {
     let place = ["head", "body", "html"]
         .iter()
-        .find_map(|name| document.query_selector(name).ok().flatten())
+        .find_map(|name| dom::first_named(document, name))
         .ok_or_else(|| Error::Damaged("the chapter has no content".into()))?;
     let mut mutator = document.mutate();
     let name = QualName::new(None, ns!(html), local_name!("style"));

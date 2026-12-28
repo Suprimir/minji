@@ -19,7 +19,7 @@ use parley::layout::PositionedLayoutItem;
 use peniko::{Fill, FontData};
 use skrifa::{FontRef, MetadataProvider};
 
-use super::{css, limits::Budget};
+use super::{css, dom, limits::Budget};
 
 const SOFT: char = '\u{ad}';
 const MAX_RULES: usize = 2000;
@@ -155,16 +155,13 @@ fn find_wanted(document: &BaseDocument, styles: &[String]) -> HashMap<NodeId, bo
                 return;
             }
             count += 1;
-            let elements = document.query_selector_all(selectors).unwrap_or_default();
+            let elements = dom::chosen(document, selectors);
             wanted.extend(elements.into_iter().map(|element| (element, is_wanted)));
         });
     }
-    let own = document.query_selector_all("[style*=hyphens]");
-    for element in own.unwrap_or_default() {
-        let style = document.get_node(element);
-        let style = style.and_then(|node| node.attr(local_name!("style")));
-        if let Some(is_wanted) = style.and_then(read) {
-            wanted.insert(element, is_wanted);
+    for node in dom::elements(document) {
+        if let Some(is_wanted) = node.attr(local_name!("style")).and_then(read) {
+            wanted.insert(node.id, is_wanted);
         }
     }
     wanted
