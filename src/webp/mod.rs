@@ -19,32 +19,28 @@ mod tests;
 
 use crate::Error;
 
+/// The size of an image, if it has no more than `max_pixels`.
+pub fn dimensions(file: &[u8], max_pixels: u64) -> Result<(u32, u32), Error> {
+    let content = content(file)?;
+    match Canvas::read(content, max_pixels)? {
+        Some(canvas) => Ok((canvas.width, canvas.height)),
+        None => Frame::find(content)?.dimensions(max_pixels),
+    }
+}
+
 /// Decodes an image to RGBA, if it has no more than `max_pixels`.
 pub fn decode(file: &[u8], max_pixels: u64) -> Result<(u32, u32, Vec<u8>), Error> {
-    let content = match file.first_chunk::<12>() {
-        Some([b'R', b'I', b'F', b'F', size @ .., b'W', b'E', b'B', b'P']) => {
-            let end = (u32::from_le_bytes(*size) as usize).saturating_add(8);
-            &file[12..end.clamp(12, file.len())]
-        }
-        _ => return Err(damaged("this is not a WebP image")),
-    };
-    let mut canvas = None;
-    if let Some((b"VP8X", header)) = Chunks(content).next() {
-        let Some(&[flags, _, _, _, w0, w1, w2, h0, h1, h2]) = header.first_chunk::<10>() else {
-            return Err(damaged("the WebP image has no valid header"));
-        };
-        let width = number([w0, w1, w2]) + 1;
-        let height = number([h0, h1, h2]) + 1;
-        canvas = Some((width, height, flags & 2 != 0));
-    }
-    let Some((width, height, is_animated)) = canvas else {
+    let content = content(file)?;
+    let Some(canvas) = Canvas::read(content, max_pixels)? else {
         let frame = Frame::find(content)?;
         let (width, height) = frame.dimensions(max_pixels)?;
         return Ok((width, height, frame.decode()?.into_flattened()));
     };
-    if u64::from(width) * u64::from(height) > max_pixels {
-        return Err(Error::TooLarge);
-    }
+    let Canvas {
+        width,
+        height,
+        is_animated,
+    } = canvas;
     if !is_animated {
         let frame = Frame::find(content)?;
         if frame.dimensions(max_pixels)? != (width, height) {
@@ -75,6 +71,45 @@ pub fn decode(file: &[u8], max_pixels: u64) -> Result<(u32, u32, Vec<u8>), Error
         to[x as usize..][..from.len()].copy_from_slice(from);
     }
     Ok((width, height, image.into_flattened()))
+}
+
+/// What is inside of the container.
+fn content(file: &[u8]) -> Result<&[u8], Error> {
+    match file.first_chunk::<12>() {
+        Some([b'R', b'I', b'F', b'F', size @ .., b'W', b'E', b'B', b'P']) => {
+            let end = (u32::from_le_bytes(*size) as usize).saturating_add(8);
+            Ok(&file[12..end.clamp(12, file.len())])
+        }
+        _ => Err(damaged("this is not a WebP image")),
+    }
+}
+
+/// What an image with more than its pixels says of itself.
+struct Canvas {
+    width: u32,
+    height: u32,
+    is_animated: bool,
+}
+
+impl Canvas {
+    fn read(content: &[u8], max_pixels: u64) -> Result<Option<Self>, Error> {
+        let Some((b"VP8X", header)) = Chunks(content).next() else {
+            return Ok(None);
+        };
+        let Some(&[flags, _, _, _, w0, w1, w2, h0, h1, h2]) = header.first_chunk::<10>() else {
+            return Err(damaged("the WebP image has no valid header"));
+        };
+        let width = number([w0, w1, w2]) + 1;
+        let height = number([h0, h1, h2]) + 1;
+        if u64::from(width) * u64::from(height) > max_pixels {
+            return Err(Error::TooLarge);
+        }
+        Ok(Some(Self {
+            width,
+            height,
+            is_animated: flags & 2 != 0,
+        }))
+    }
 }
 
 fn damaged(detail: &str) -> Error {

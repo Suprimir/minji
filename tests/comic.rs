@@ -78,6 +78,36 @@ fn draws_every_format_in_order() {
         }
     }
     assert!(matches!(comic.page(4), Err(Error::PageNotFound)));
+
+    for (index, file) in [&png, &webp, &gif, &jpeg].into_iter().enumerate() {
+        assert_eq!(comic.page_size(index).unwrap(), (16, 16), "page {index}");
+        assert_eq!(comic.page_file(index).unwrap(), *file);
+    }
+    assert!(matches!(comic.page_size(4), Err(Error::PageNotFound)));
+}
+
+#[test]
+fn says_the_size_of_a_page_without_decoding_it() {
+    // A JPEG with a lot of information before its size.
+    let jpeg = encode(&picture(1), ImageFormat::Jpeg);
+    let note = [&[0xff, 0xfe, 0xff, 0xff][..], &[b'a'; 65533]].concat();
+    let long = [&jpeg[..2], &note, &jpeg[2..]].concat();
+    // A PNG that has lost its end.
+    let mut png = encode(&picture(1), ImageFormat::Png);
+    png.truncate(60);
+    let gif = b"GIF89a\xff\xff\xff\xff\x00\x00\x00,\x00\x00\x00\x00\xff\xff\xff\xff\x00\x02\x00;";
+    let mut comic = open(archive(&[
+        ("1.jpg", &long),
+        ("2.png", &png),
+        ("3.gif", gif),
+        ("4.png", b"broken"),
+    ]))
+    .unwrap();
+    assert_eq!(comic.page_size(0).unwrap(), (16, 16));
+    assert_eq!(comic.page_size(1).unwrap(), (16, 16));
+    assert!(comic.page(1).is_err());
+    assert!(matches!(comic.page_size(2), Err(Error::TooLarge)));
+    assert!(matches!(comic.page_size(3), Err(Error::Damaged(_))));
 }
 
 #[test]
@@ -164,7 +194,11 @@ fn never_panics_with_damaged_files() {
                 bytes = archive(&[("1.png", &bytes)]);
             }
             if let Ok(mut comic) = open(bytes) {
-                let _ = comic.page(0);
+                let size = comic.page_size(0);
+                if let Ok(page) = comic.load(0) {
+                    assert_eq!(size.unwrap(), (page.width(), page.height()));
+                    let _ = page.draw(7, 9);
+                }
             }
         }
     }

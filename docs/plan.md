@@ -36,8 +36,14 @@ and Kindle support stay in Hanni.
    - Qt looks only at a few pixels, so the dots of a manga become squares that are not
      there. Minji looks at all: half of the error against the exact average (9 and not
      17 of 255 in the same 48 pages).
-   - Still missing for Hanni: the size of a page without decoding it, and its original
-     file. Then a prototype as with PDF and EPUB, with CBR still in the old helper.
+   - `page_size` reads only the start of a page, and `page_file` gives it as it is in the
+     comic, to convert it.
+
+   Tried with a prototype that speaks the protocol of the helper of Hanni, on Linux: its
+   tests for comics pass, and 780 requests with three manga get the same answers, with
+   less than a pixel between the places. It decodes the next page while the reader looks
+   at this one, so turning takes 6 ms and not 16. Jumping and scrolling take the same.
+   CBR goes on in the old helper.
 
    WebP has our own decoder, in `src/webp`, written from RFC 6386 and RFC 9649
    without copying another one. It gives the same pixels as libwebp and takes a

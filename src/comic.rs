@@ -12,6 +12,8 @@ use std::{
 use crate::{Area, Error, Image, archive::Archive, clean_text, image::Pixels, xml::Element};
 
 const MAX_PAGE_BYTES: u64 = 64 << 20;
+/// Where almost every picture has already said its size.
+const HEADER_BYTES: u64 = 16 << 10;
 const MAX_INFO_BYTES: u64 = 1 << 20;
 
 /// An open CBZ comic. Pages are read from the file only when asked for.
@@ -87,6 +89,21 @@ impl<R: Read + Seek> Comic<R> {
     /// The name of a page inside the archive. Pages count from zero.
     pub fn page_name(&self, page: usize) -> Option<&str> {
         self.pages.get(page).map(|page| page.name.as_str())
+    }
+
+    /// The width and the height of a page, in pixels. It does not decode the page, so
+    /// it takes much less, but a damaged one can still say its size.
+    pub fn page_size(&mut self, page: usize) -> Result<(u32, u32), Error> {
+        let entry = self.pages.get(page).ok_or(Error::PageNotFound)?.entry;
+        let start = self.archive.start(entry, HEADER_BYTES)?;
+        // A photograph can have a lot of information before.
+        Pixels::size(&start).or_else(|_| Pixels::size(&self.read(page)?))
+    }
+
+    /// The file of a page as it is in the comic: a PNG, JPEG, WebP or GIF, if it is not
+    /// damaged.
+    pub fn page_file(&mut self, page: usize) -> Result<Vec<u8>, Error> {
+        self.read(page)
     }
 
     /// Draws a page at its original size. Page zero is the cover.

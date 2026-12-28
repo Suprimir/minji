@@ -42,6 +42,19 @@ impl<R: Read + Seek> Archive<R> {
         Ok(names)
     }
 
+    /// The first bytes of a file, or all if it has less. Nothing checks them.
+    pub(crate) fn start(&mut self, entry: usize, count: u64) -> Result<Vec<u8>, Error> {
+        if self.zip.by_index_data(entry)?.encrypted() {
+            return Err(Error::Encrypted);
+        }
+        let mut bytes = Vec::new();
+        self.zip
+            .by_index(entry)?
+            .take(count)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
     /// Reads a whole file; the archive checks its CRC when it ends.
     pub(crate) fn read(&mut self, entry: usize, limit: u64) -> Result<Vec<u8>, Error> {
         if self.zip.by_index_data(entry)?.encrypted() {

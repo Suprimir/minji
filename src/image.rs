@@ -86,6 +86,19 @@ impl Data {
 }
 
 impl Pixels {
+    /// The size of a picture, which can be cut after its header.
+    pub fn size(bytes: &[u8]) -> Result<(u32, u32), Error> {
+        let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+        if reader.format() == Some(ImageFormat::WebP) {
+            return webp::dimensions(bytes, MAX_PIXELS);
+        }
+        let (width, height) = reader.into_dimensions()?;
+        if u64::from(width) * u64::from(height) > MAX_PIXELS {
+            return Err(Error::TooLarge);
+        }
+        Ok((width, height))
+    }
+
     /// Recognizes the format by its content. Only the first frame of an animation is used.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
