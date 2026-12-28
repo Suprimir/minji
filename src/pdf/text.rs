@@ -55,9 +55,13 @@ const GAP_CJK: f64 = 0.5;
 /// CSS pixels from the start of the strip of the chapter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
+    /// The left side.
     pub left: f32,
+    /// The upper side, with a smaller number than the lower one.
     pub top: f32,
+    /// The right side.
     pub right: f32,
+    /// The lower side.
     pub bottom: f32,
 }
 
@@ -87,6 +91,7 @@ impl Rect {
 pub struct Word {
     /// Its place in [`PageText::text`], in bytes.
     pub range: Range<usize>,
+    /// Where it is on the page.
     pub bounds: Rect,
 }
 
@@ -124,6 +129,7 @@ impl PageText {
         &self.text
     }
 
+    /// The words, in the order of the text.
     pub fn words(&self) -> &[Word] {
         &self.words
     }

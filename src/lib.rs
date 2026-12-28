@@ -4,8 +4,14 @@
 
 //! An engine that opens and draws PDF, EPUB and comic files.
 //!
-//! Experimental: today it recognizes the type of a file, draws PDF documents and
-//! CBZ and CBR comics, and the chapters of EPUB books.
+//! There is a type for each kind of file: [`Pdf`], [`Epub`] and [`Comic`]. All of them
+//! draw an [`Image`], and [`Format::detect`] says which one a file needs.
+//!
+//! Pages and chapters count from zero. Places in a text are in bytes, as in any `&str`.
+//! Drawing a missing page returns [`Error::PageNotFound`].
+//!
+//! A damaged file can take too much time or memory. Open those that you do not trust in
+//! a separate process with limits.
 //!
 //! ```no_run
 //! let mut comic = minji::Comic::open("comic.cbz")?;
@@ -21,6 +27,8 @@
 //! }
 //! # Ok::<(), minji::Error>(())
 //! ```
+
+#![warn(missing_docs)]
 
 mod archive;
 mod comic;
@@ -51,7 +59,9 @@ const PDF_HEADER_SEARCH: usize = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Format {
+    /// A PDF document.
     Pdf,
+    /// An EPUB book.
     Epub,
     /// A ZIP archive without the EPUB marker, such as a CBZ comic.
     Zip,
@@ -107,6 +117,11 @@ fn web_address(text: &str) -> Option<String> {
     let clean = !address.chars().any(|c| c.is_control() || c.is_whitespace());
     (known && clean && address.len() <= MAX_ADDRESS).then(|| address.to_owned())
 }
+
+/// The examples of the README, to know that they work.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
 
 #[cfg(test)]
 mod tests {

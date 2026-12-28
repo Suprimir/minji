@@ -46,6 +46,24 @@ const MAX_DESCRIPTION: u64 = 16 << 20;
 const MAX_HEADINGS: usize = 50_000;
 
 /// An open EPUB book. Its files are read only when asked for.
+///
+/// ```no_run
+/// use minji::{Epub, EpubLayout, EpubTarget};
+///
+/// let mut book = Epub::open("book.epub")?;
+/// for heading in book.contents() {
+///     println!("{}{}", "  ".repeat(heading.level), heading.title);
+/// }
+/// let chapter = book.chapter(0, &EpubLayout::default())?;
+/// for link in chapter.links() {
+///     match book.link(0, &link.reference) {
+///         Some(EpubTarget::Place(place)) => println!("to chapter {}", place.chapter),
+///         Some(EpubTarget::Address(address)) => println!("to {address}"),
+///         _ => {}
+///     }
+/// }
+/// # Ok::<(), minji::Error>(())
+/// ```
 pub struct Epub<R> {
     archive: Archive<R>,
     /// The entry of each file, by the key of its name.
@@ -59,6 +77,15 @@ pub struct Epub<R> {
     page_size: Option<(f32, f32)>,
 }
 
+impl<R> std::fmt::Debug for Epub<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Epub")
+            .field("info", &self.info)
+            .field("chapters", &self.chapters.len())
+            .finish_non_exhaustive()
+    }
+}
+
 struct Chapter {
     path: String,
     key: String,
@@ -70,6 +97,7 @@ struct Chapter {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EpubInfo {
+    /// The main title.
     pub title: Option<String>,
     /// Several are separated by commas.
     pub author: Option<String>,
@@ -96,6 +124,7 @@ pub struct EpubPlace {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EpubHeading {
+    /// The text of the line.
     pub title: String,
     /// Zero for the main ones, one for those inside them, and so on.
     pub level: usize,
@@ -107,6 +136,7 @@ pub struct EpubHeading {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EpubTarget {
+    /// Another place of the book.
     Place(EpubPlace),
     /// An `http`, `https` or `mailto` address, as the book has it. Do not open it
     /// without asking: it can be misleading.
@@ -114,6 +144,7 @@ pub enum EpubTarget {
 }
 
 impl Epub<BufReader<File>> {
+    /// Opens a book from its file.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         Self::new(BufReader::new(File::open(path)?))
     }
@@ -260,6 +291,7 @@ impl<R: Read + Seek> Epub<R> {
         Ok(bytes)
     }
 
+    /// What the book says about itself.
     pub fn info(&self) -> &EpubInfo {
         &self.info
     }

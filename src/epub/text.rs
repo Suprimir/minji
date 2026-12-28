@@ -307,7 +307,9 @@ impl Text {
             .get(next)
             .map_or(self.shown.len(), |next| next.0);
         let origin = next.checked_sub(1).map(|at| self.origins[at]);
-        origin.map_or(0, |(shown, start)| (shown + raw - start).min(end))
+        origin.map_or(0, |(shown, start)| {
+            shown.saturating_add(raw - start).min(end)
+        })
     }
 
     pub fn find(&self, query: &str) -> Vec<Range<usize>> {

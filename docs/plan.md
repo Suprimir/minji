@@ -70,8 +70,12 @@ and Kindle support stay in Hanni.
    - Not supported: passwords and comics in several parts, which give an error.
    - Still missing: trying comics made with WinRAR by other people.
 
-Hanni uses Minji for all of them, without Qt WebEngine, Poppler nor libarchive. Now the
-known failures go first, and then a first version with a stable API.
+Hanni uses Minji for all of them, without Qt WebEngine, Poppler nor libarchive.
+
+For 0.1, keep the PDF names and link fields used by Hanni. Convert errors from ZIP,
+RAR and image decoders privately so that replacing a decoder does not affect callers.
+`tests/api.rs` checks thread support and invalid positions and sizes from a caller's
+point of view. The release destination is still open.
 
 What makes a file for the user, such as converting a book to PDF, belongs in Hanni. Minji
 could say what each page has, with its letters and their places, so that Hanni writes it.

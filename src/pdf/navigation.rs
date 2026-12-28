@@ -33,6 +33,7 @@ pub struct Place {
     pub page: usize,
     /// In points from the top left corner of the page as it is seen.
     pub x: f32,
+    /// In points, like `x`.
     pub y: f32,
 }
 
@@ -40,6 +41,7 @@ pub struct Place {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Heading {
+    /// The text of the line.
     pub title: String,
     /// Zero for the main ones, one for those inside them, and so on.
     pub level: usize,
@@ -53,6 +55,7 @@ pub struct Heading {
 pub struct Link {
     /// More than one if the link continues in another line.
     pub areas: Vec<Rect>,
+    /// Where it goes.
     pub target: Target,
 }
 
@@ -60,6 +63,7 @@ pub struct Link {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Target {
+    /// Another place of the document.
     Place(Place),
     /// An `http`, `https` or `mailto` address, as the document has it. Do not open
     /// it without asking: it can be misleading.

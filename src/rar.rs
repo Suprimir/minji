@@ -46,7 +46,8 @@ impl Rar {
             let mut options = options();
             // Folders, comments and the like also have a header.
             options.max_header_count = Some(2 * MAX_ENTRIES as u64);
-            let archive = ArchiveReader::read_reader_with_options(reader, options)?;
+            let archive =
+                ArchiveReader::read_reader_with_options(reader, options).map_err(from_rars)?;
             let mut is_solid = false;
             let mut files = Vec::new();
             for member in archive.members() {
@@ -91,10 +92,11 @@ impl Rar {
         guard(|| {
             let mut bytes = Vec::new();
             self.archive
-                .open_member(entry, options())?
+                .open_member(entry, options())
+                .map_err(from_rars)?
                 .take(count)
                 .read_to_end(&mut bytes)
-                .map_err(rars::Error::from)?;
+                .map_err(|error| from_rars(error.into()))?;
             Ok(bytes)
         })
     }
@@ -113,7 +115,8 @@ impl Rar {
             let mut options = options();
             options.max_member_output_bytes = Some(limit);
             self.archive
-                .read_member_at_with_options(entry, options)?
+                .read_member_at_with_options(entry, options)
+                .map_err(from_rars)?
                 .ok_or_else(missing)
         })
     }
@@ -178,7 +181,11 @@ impl Solid {
                     let all: Vec<_> = (0..files.len()).filter(|&i| readable(&files[i])).collect();
                     let mut options = options();
                     options.max_total_output_bytes = Some(MAX_SOLID_BYTES);
-                    self.rest.insert(archive.read_members_iter(&all, options)?)
+                    self.rest.insert(
+                        archive
+                            .read_members_iter(&all, options)
+                            .map_err(from_rars)?,
+                    )
                 }
             };
             match rest.next() {
@@ -195,7 +202,7 @@ impl Solid {
                     let failed = name.and_then(|name| {
                         (self.next..files.len()).find(|&entry| files[entry].raw_name == *name)
                     });
-                    let error = Error::from(error);
+                    let error = from_rars(error);
                     match failed {
                         Some(entry) => {
                             self.next = entry + 1;
@@ -251,22 +258,21 @@ fn guard<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         .unwrap_or_else(|_| Err(Error::Damaged("the RAR could not be processed".into())))
 }
 
-impl From<rars::Error> for Error {
-    fn from(error: rars::Error) -> Self {
-        if let rars::Error::FeatureDisabled {
-            feature: "encryption",
-        } = error.root_cause()
-        {
-            return Self::Encrypted;
-        }
-        match error.kind() {
-            ErrorKind::PasswordRequired | ErrorKind::BadPassword => Self::Encrypted,
-            ErrorKind::ResourceLimit => Self::TooLarge,
-            ErrorKind::Io => match error.root_cause() {
-                rars::Error::Io(io) => std::io::Error::new(io.kind, error.to_string()).into(),
-                _ => Self::Damaged(error.to_string()),
-            },
-            _ => Self::Damaged(error.to_string()),
-        }
+/// Not a `From`, which would be public.
+fn from_rars(error: rars::Error) -> Error {
+    if let rars::Error::FeatureDisabled {
+        feature: "encryption",
+    } = error.root_cause()
+    {
+        return Error::Encrypted;
+    }
+    match error.kind() {
+        ErrorKind::PasswordRequired | ErrorKind::BadPassword => Error::Encrypted,
+        ErrorKind::ResourceLimit => Error::TooLarge,
+        ErrorKind::Io => match error.root_cause() {
+            rars::Error::Io(io) => std::io::Error::new(io.kind, error.to_string()).into(),
+            _ => Error::Damaged(error.to_string()),
+        },
+        _ => Error::Damaged(error.to_string()),
     }
 }

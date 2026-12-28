@@ -1,10 +1,10 @@
 # Minji
 
-An engine, written in Rust, that opens and draws PDF, EPUB and comic files the
-same way on Linux, Windows and macOS. It is being built for
+An engine, written in Rust, that opens and draws PDF, EPUB and comic files
+on Linux, Windows and macOS. It is being built for
 [Hanni](https://github.com/Suprimir/hanni), and other programs can use it too.
 
-**Experimental.** Today Minji recognizes the type of a file and draws CBZ and
+**Experimental.** Minji recognizes the type of a file and draws CBZ and
 CBR comics with PNG, JPEG, WebP and GIF pages. It also draws PDF documents, finds and selects
 their text, and reads their contents and links. Of EPUB books it reads the title,
 author, chapters, contents and cover, and draws each chapter in pages or as one long
@@ -15,6 +15,34 @@ are drawn too. It does not open comics with a password or in several parts.
 
 A damaged book can still take too much time or memory. Open files that you do not
 trust in a separate process with limits.
+
+## In a program
+
+Minji is not on crates.io. It needs Rust 1.96:
+
+```toml
+[dependencies]
+minji = { git = "https://github.com/Suprimir/minji" }
+```
+
+```rust,no_run
+use minji::{Epub, EpubLayout};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut book = Epub::open("book.epub")?;
+    let mut chapter = book.chapter(0, &EpubLayout::default())?;
+    for page in 0..chapter.page_count() {
+        let file = std::fs::File::create(format!("page-{page}.png"))?;
+        chapter.draw_page(page)?.write_png(file)?;
+    }
+    Ok(())
+}
+```
+
+Run `cargo doc --no-deps --open` in the Minji repository for more examples.
+See the [list of changes](CHANGELOG.md) before updating.
+
+## In a terminal
 
 ```sh
 cargo run --release -- comic.cbz             # title, author and pages
@@ -32,7 +60,7 @@ cargo run --release -- book.epub --text 3
 cargo run --release -- book.epub --find "two words"
 ```
 
-See the [plan](docs/plan.md) for what comes next.
+See the [plan](docs/plan.md) for what is known to fail and what comes next.
 
 ## License
 

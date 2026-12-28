@@ -19,10 +19,28 @@ const HEADER_BYTES: u64 = 16 << 10;
 const MAX_INFO_BYTES: u64 = 1 << 20;
 
 /// An open CBZ or CBR comic. Pages are read from the file only when asked for.
+///
+/// ```no_run
+/// let mut comic = minji::Comic::open("comic.cbz")?;
+/// // Decoded once, to draw it in several sizes.
+/// let cover = comic.load(0)?;
+/// let small = cover.draw(200, 200 * cover.height() / cover.width())?;
+/// small.write_png(std::fs::File::create("small.png")?)?;
+/// # Ok::<(), minji::Error>(())
+/// ```
 pub struct Comic<R> {
     files: Files<R>,
     pages: Vec<Page>,
     info: ComicInfo,
+}
+
+impl<R> std::fmt::Debug for Comic<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Comic")
+            .field("info", &self.info)
+            .field("pages", &self.pages.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The content says which one it is, as the extension is often wrong.
@@ -80,13 +98,16 @@ struct Page {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ComicInfo {
+    /// The title of this number, without that of the series.
     pub title: Option<String>,
+    /// Who wrote it.
     pub author: Option<String>,
     /// Whether pages go from right to left, as in manga.
     pub right_to_left: bool,
 }
 
 impl Comic<BufReader<File>> {
+    /// Opens a comic from its file.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         Self::new(BufReader::new(File::open(path)?))
     }
@@ -124,6 +145,7 @@ impl<R: Read + Seek> Comic<R> {
         Ok(Self { files, pages, info })
     }
 
+    /// What the comic says about itself.
     pub fn info(&self) -> &ComicInfo {
         &self.info
     }
@@ -182,6 +204,7 @@ impl ComicPage {
         self.0.width
     }
 
+    /// In pixels, as in the file.
     pub fn height(&self) -> u32 {
         self.0.height
     }

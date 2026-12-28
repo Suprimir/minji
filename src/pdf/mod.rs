@@ -35,6 +35,20 @@ use crate::{Error, Image, clean_text, fonts, image::MAX_PIXELS};
 const MAX_FILE_BYTES: u64 = 512 << 20;
 
 /// An open PDF document, which stays in memory. Pages are read when asked for.
+///
+/// ```no_run
+/// use minji::{Error, Pdf};
+///
+/// let document = match Pdf::open("document.pdf") {
+///     Err(Error::Encrypted) => Pdf::with_password(std::fs::read("document.pdf")?, "secret")?,
+///     other => other?,
+/// };
+/// // As wide as 1000 pixels.
+/// let (width, _) = document.page_size(0)?;
+/// let page = document.page(0, 1000.0 / width)?;
+/// page.write_png(std::fs::File::create("page.png")?)?;
+/// # Ok::<(), Error>(())
+/// ```
 pub struct Pdf {
     document: hayro_syntax::Pdf,
     info: PdfInfo,
@@ -42,24 +56,40 @@ pub struct Pdf {
     places: OnceLock<Places>,
 }
 
+impl std::fmt::Debug for Pdf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pdf")
+            .field("info", &self.info)
+            .field("pages", &self.page_count())
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the document says about itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PdfInfo {
+    /// The title, which is often missing or wrong.
     pub title: Option<String>,
+    /// Who wrote it.
     pub author: Option<String>,
 }
 
 /// A part of a drawn page, in pixels from its top left corner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Area {
+    /// From the left.
     pub x: u32,
+    /// From the top.
     pub y: u32,
+    /// At least one.
     pub width: u32,
+    /// At least one.
     pub height: u32,
 }
 
 impl Pdf {
+    /// Opens a document from its file.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let mut bytes = Vec::new();
         File::open(path)?
@@ -112,6 +142,7 @@ impl Pdf {
         })
     }
 
+    /// What the document says about itself.
     pub fn info(&self) -> &PdfInfo {
         &self.info
     }
@@ -128,6 +159,7 @@ impl Pdf {
     }
 
     /// Draws a page over white. With a `scale` of 1, each point is a pixel.
+    /// The scale must be finite and positive.
     pub fn page(&self, page: usize, scale: f32) -> Result<Image, Error> {
         let (width, height) = scaled_size(self.get(page)?, scale);
         let area = Area {
@@ -142,8 +174,12 @@ impl Pdf {
     /// Draws only a part of what [`Pdf::page`] would, to look at it closely
     /// without the memory that the whole page needs. What is outside of the
     /// page is white.
+    /// The scale must be finite and positive, and both area dimensions must be positive.
     pub fn page_area(&self, page: usize, scale: f32, area: Area) -> Result<Image, Error> {
         let page = self.get(page)?;
+        if !scale.is_finite() || scale <= 0.0 || area.width == 0 || area.height == 0 {
+            return Err(Error::InvalidLayout);
+        }
         let pixels = u64::from(area.width) * u64::from(area.height);
         let (Ok(width), Ok(height)) = (u16::try_from(area.width), u16::try_from(area.height))
         else {
@@ -223,8 +259,7 @@ impl Pdf {
     }
 }
 
-/// The size in pixels of a whole page: at least one, and too large to draw if
-/// `scale` makes no sense.
+/// Round each side to the nearest pixel, keeping at least one pixel.
 fn scaled_size(page: &Page, scale: f32) -> (u32, u32) {
     let (width, height) = page.render_dimensions();
     let scaled = |side: f32| ((side * scale).round() as u32).max(1);

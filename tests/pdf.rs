@@ -161,11 +161,11 @@ fn rejects_what_makes_no_sense() {
     let pdf = Pdf::new(one_page(SQUARES, "")).unwrap();
     assert!(matches!(pdf.page_size(1), Err(Error::PageNotFound)));
     assert!(matches!(pdf.page(1, 1.0), Err(Error::PageNotFound)));
-    for scale in [f32::INFINITY, 1e30, 700.0] {
+    for scale in [1e30, 700.0] {
         assert!(matches!(pdf.page(0, scale), Err(Error::TooLarge)));
     }
-    for scale in [0.0, -1.0, f32::NAN] {
-        assert_eq!(size(&pdf.page(0, scale).unwrap()), (1, 1));
+    for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert!(matches!(pdf.page(0, scale), Err(Error::InvalidLayout)));
     }
     let empty = Area {
         x: 0,
@@ -173,7 +173,8 @@ fn rejects_what_makes_no_sense() {
         width: 0,
         height: 5,
     };
-    assert!(pdf.page_area(0, 1.0, empty).unwrap().rgba().is_empty());
+    let error = pdf.page_area(0, 1.0, empty).unwrap_err();
+    assert!(matches!(error, Error::InvalidLayout));
 
     assert!(matches!(Pdf::new(Vec::new()), Err(Error::Damaged(_))));
     assert!(matches!(

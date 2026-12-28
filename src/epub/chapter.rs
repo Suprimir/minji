@@ -57,8 +57,29 @@ const MAX_FILES: usize = 5000;
 const MAX_BYTES: usize = 256 << 20;
 
 /// The space and the letters to show a chapter with. Sizes are in CSS pixels.
+///
+/// Take from the default what you do not choose, so that new fields do not break your
+/// program:
+///
+/// ```
+/// use minji::{EpubLayout, EpubStyle, ReaderStyle};
+///
+/// let night = ReaderStyle {
+///     paper: [18, 18, 18],
+///     ink: [220, 220, 220],
+///     ..ReaderStyle::default()
+/// };
+/// let layout = EpubLayout {
+///     width: 600.0,
+///     height: 900.0,
+///     style: EpubStyle::Reader(night),
+///     ..EpubLayout::default()
+/// };
+/// # assert_eq!(layout.scale, 1.0);
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct EpubLayout {
+    /// The width of a page, with its margins.
     pub width: f32,
     /// How much is seen at once. Pictures are never higher.
     pub height: f32,
@@ -66,6 +87,7 @@ pub struct EpubLayout {
     pub margin: f32,
     /// Pixels of the image for each CSS pixel, as in screens of high density.
     pub scale: f32,
+    /// Who chooses the look of the text.
     pub style: EpubStyle,
 }
 
@@ -83,7 +105,10 @@ pub(super) enum Design {
 #[non_exhaustive]
 pub enum EpubStyle {
     /// The design of the book. Text without a size of its own has this one.
-    Book { font_size: f32 },
+    Book {
+        /// In CSS pixels.
+        font_size: f32,
+    },
     /// The same letter and colors in every book.
     Reader(ReaderStyle),
 }
@@ -91,6 +116,7 @@ pub enum EpubStyle {
 /// The letter and the colors that the reader prefers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReaderStyle {
+    /// The size of the letter, in CSS pixels.
     pub font_size: f32,
     /// Without serifs, the small strokes at the ends of the letters.
     pub sans_serif: bool,
@@ -104,8 +130,9 @@ pub struct ReaderStyle {
     /// The space under each paragraph, as times the size of the letter. The first line then
     /// starts like the others. Without it, both are as in the book.
     pub paragraph_space: Option<f32>,
-    /// Red, green and blue.
+    /// The color behind the text: red, green and blue.
     pub paper: [u8; 3],
+    /// The color of the text.
     pub ink: [u8; 3],
 }
 
@@ -238,6 +265,26 @@ struct Fit {
 ///
 /// One with a fixed design is a single page, as large as it fits in the layout. It keeps
 /// the look of the book whatever the style is.
+///
+/// It cannot go to another thread: open it in the one that draws it.
+///
+/// ```no_run
+/// use minji::{Epub, EpubLayout, EpubMark};
+///
+/// let mut book = Epub::open("book.epub")?;
+/// let mut chapter = book.chapter(0, &EpubLayout::default())?;
+/// // The first place with these words, in yellow.
+/// if let Some(range) = chapter.find("two words").into_iter().next() {
+///     let page = chapter.text_page(range.start);
+///     chapter.set_marks(&[EpubMark {
+///         range,
+///         paper: [255, 235, 120],
+///         ink: [0, 0, 0],
+///     }]);
+///     chapter.draw_page(page)?;
+/// }
+/// # Ok::<(), minji::Error>(())
+/// ```
 pub struct EpubChapter {
     document: HtmlDocument,
     layout: EpubLayout,
@@ -273,13 +320,22 @@ pub struct EpubChapter {
     marks: Vec<(EpubMark, Vec<Rect>)>,
 }
 
+impl std::fmt::Debug for EpubChapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EpubChapter")
+            .field("pages", &self.page_count())
+            .finish_non_exhaustive()
+    }
+}
+
 /// A part of the text with other colors, as when it is highlighted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EpubMark {
     /// In bytes of [`EpubChapter::text`].
     pub range: Range<usize>,
-    /// Red, green and blue.
+    /// The color behind the text: red, green and blue.
     pub paper: [u8; 3],
+    /// The color of the text.
     pub ink: [u8; 3],
 }
 
@@ -744,6 +800,7 @@ impl EpubChapter {
         ((x - left) / zoom, y / zoom)
     }
 
+    /// The layout that the chapter has now.
     pub fn layout(&self) -> &EpubLayout {
         &self.layout
     }
@@ -906,6 +963,7 @@ impl EpubChapter {
         Some(self.shown(bounds).top)
     }
 
+    /// The links that are seen, in the order of the text.
     pub fn links(&self) -> Vec<EpubLink> {
         let links = self.lines.links(&self.document, &self.text);
         links

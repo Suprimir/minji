@@ -39,21 +39,28 @@ impl Image {
         }
     }
 
+    /// In pixels.
     pub fn width(&self) -> u32 {
         self.width
     }
 
+    /// In pixels.
     pub fn height(&self) -> u32 {
         self.height
     }
 
+    /// Red, green, blue and alpha of each pixel, without empty space between rows. The
+    /// color is not multiplied by the alpha.
     pub fn rgba(&self) -> &[u8] {
         &self.rgba
     }
 
+    /// Writes the image as a PNG file.
     pub fn write_png(&self, output: impl Write) -> Result<(), Error> {
         use image::{ExtendedColorType::Rgba8, ImageEncoder};
-        PngEncoder::new(output).write_image(&self.rgba, self.width, self.height, Rgba8)?;
+        PngEncoder::new(output)
+            .write_image(&self.rgba, self.width, self.height, Rgba8)
+            .map_err(from_image)?;
         Ok(())
     }
 }
@@ -92,7 +99,7 @@ impl Pixels {
         if reader.format() == Some(ImageFormat::WebP) {
             return webp::dimensions(bytes, MAX_PIXELS);
         }
-        let (width, height) = reader.into_dimensions()?;
+        let (width, height) = reader.into_dimensions().map_err(from_image)?;
         if u64::from(width) * u64::from(height) > MAX_PIXELS {
             return Err(Error::TooLarge);
         }
@@ -110,12 +117,12 @@ impl Pixels {
                 data: Data::from_rgba(rgba),
             });
         }
-        let decoder = reader.into_decoder()?;
+        let decoder = reader.into_decoder().map_err(from_image)?;
         let (width, height) = decoder.dimensions();
         if u64::from(width) * u64::from(height) > MAX_PIXELS {
             return Err(Error::TooLarge);
         }
-        let data = match DynamicImage::from_decoder(decoder)? {
+        let data = match DynamicImage::from_decoder(decoder).map_err(from_image)? {
             DynamicImage::ImageLuma8(image) => Data::Gray(image.into_raw()),
             DynamicImage::ImageRgb8(image) => Data::Rgb(image.into_raw()),
             image => Data::from_rgba(image.into_rgba8().into_raw()),
@@ -218,12 +225,11 @@ impl std::fmt::Debug for Image {
     }
 }
 
-impl From<ImageError> for Error {
-    fn from(error: ImageError) -> Self {
-        match error {
-            ImageError::Limits(_) => Self::TooLarge,
-            ImageError::IoError(error) => error.into(),
-            error => Self::Damaged(error.to_string()),
-        }
+/// Not a `From`, which would be public.
+fn from_image(error: ImageError) -> Error {
+    match error {
+        ImageError::Limits(_) => Error::TooLarge,
+        ImageError::IoError(error) => error.into(),
+        error => Error::Damaged(error.to_string()),
     }
 }
