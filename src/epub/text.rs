@@ -388,6 +388,19 @@ impl Lines {
         self.boxes.get(&node).copied()
     }
 
+    /// Makes the place of an element cover that of another one.
+    pub fn join(&mut self, node: NodeId, other: NodeId) {
+        let Some(other) = self.place(other) else {
+            return;
+        };
+        self.boxes.entry(node).and_modify(|place| {
+            place.left = place.left.min(other.left);
+            place.top = place.top.min(other.top);
+            place.right = place.right.max(other.right);
+            place.bottom = place.bottom.max(other.bottom);
+        });
+    }
+
     /// The elements with text, and where it starts.
     pub fn texts(&self) -> impl Iterator<Item = (NodeId, (f32, f32))> {
         self.blocks

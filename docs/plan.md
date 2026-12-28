@@ -361,7 +361,20 @@ Each phase is one pull request and ends with results to review.
     - Of 33 public books only one uses them, and only its pages change.
     - A line with little space can have them very close to the one above. Letters with a
       reading over them have no sign at that side.
-11. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
+11. **Tables.** Done, in `src/epub/tables.rs`. Blitz leaves out the titles, and draws the
+    borders that cells share as those of the first cell.
+    - The title goes above or below its table, and in the same page. It is placed apart,
+      in a space made for it, so the styles of the book still find it.
+    - Shared borders are chosen one by one, do not go through cells of several rows or
+      columns, and have the color and kind that the book says. In vertical text they stay
+      as Blitz draws them.
+    - `border="1"` works, and also widths that are a part of the table, if a cell of the
+      first row can take them.
+    - In the first 40 pages of each chapter, 6 of 33 books change. They open in the same
+      time.
+    - Not done: the exact width of each column, which can be some pixels away from that of
+      Chromium, and the borders of `col`.
+12. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
     PDF there, so it does not disappear with this step alone.
     Tried with a prototype that speaks the protocol of that helper, only on Linux:
     - The tests that Hanni has for reading, continuous reading and thumbnails pass. One

@@ -13,11 +13,12 @@ use blitz_dom::{
     BaseDocument, CopyStyleGetters, Node, NodeData, NodeId, QualName, ns,
     util::{Color, ToColorColor},
 };
-use kurbo::{Affine, BezPath, Cap, Insets, Line, Point, Rect, Shape as _, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Cap, Insets, Line, Rect, Shape as _, Stroke};
 use parley::layout::PositionedLayoutItem;
 use peniko::Fill;
 use style::{
     computed_values::{direction::T as Direction, white_space_collapse::T as Spaces},
+    properties::ComputedValues,
     values::{
         computed::{BorderSideWidth, BorderStyle, Color as StyleColor, LengthPercentage, Margin},
         generics::length::GenericMargin,
@@ -67,7 +68,7 @@ pub(super) struct Frames {
 }
 
 /// Something to draw, in pixels from the start of the strip.
-struct Shape {
+pub(super) struct Shape {
     top: f64,
     bottom: f64,
     path: BezPath,
@@ -264,19 +265,28 @@ impl Frames {
         }
     }
 
-    /// `view` goes from the strip to the image.
-    pub fn draw(&self, scene: &mut impl PaintScene, view: Affine, (top, bottom): (f32, f32)) {
-        let enabled = AntiAliasing::Enabled;
-        let (top, bottom) = (f64::from(top), f64::from(bottom));
-        let is_seen = |shape: &&Shape| shape.bottom > top && shape.top < bottom;
-        for shape in self.shapes.iter().filter(is_seen) {
-            let Shape {
-                path, color, line, ..
-            } = shape;
-            match line {
-                Some(line) => scene.stroke(line, view, *color, None, path, enabled),
-                None => scene.fill(Fill::EvenOdd, view, *color, None, path, enabled),
-            }
+    pub fn shapes(&self) -> &[Shape] {
+        &self.shapes
+    }
+}
+
+/// `view` goes from the strip to the image.
+pub(super) fn draw<'a>(
+    shapes: impl Iterator<Item = &'a Shape>,
+    scene: &mut impl PaintScene,
+    view: Affine,
+    (top, bottom): (f32, f32),
+) {
+    let enabled = AntiAliasing::Enabled;
+    let (top, bottom) = (f64::from(top), f64::from(bottom));
+    let is_seen = |shape: &&Shape| shape.bottom > top && shape.top < bottom;
+    for shape in shapes.filter(is_seen) {
+        let Shape {
+            path, color, line, ..
+        } = shape;
+        match line {
+            Some(line) => scene.stroke(line, view, *color, None, path, enabled),
+            None => scene.fill(Fill::EvenOdd, view, *color, None, path, enabled),
         }
     }
 }
@@ -327,10 +337,87 @@ impl Piece {
     }
 }
 
-struct Side {
-    width: f32,
-    style: BorderStyle,
-    color: Color,
+/// A border at one side, in CSS pixels.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Side {
+    pub width: f32,
+    pub style: BorderStyle,
+    pub color: Color,
+}
+
+pub(super) fn color(style: &ComputedValues, color: &StyleColor) -> Color {
+    let current = style.clone_color();
+    color.resolve_to_absolute(&current).as_color_color()
+}
+
+/// Top, right, bottom and left.
+pub(super) fn sides(style: &ComputedValues) -> [Side; 4] {
+    let border = style.get_border();
+    let side = |width: &BorderSideWidth, line: BorderStyle, paint: &StyleColor| Side {
+        width: if line.none_or_hidden() {
+            0.0
+        } else {
+            width.0.to_f32_px()
+        },
+        style: line,
+        color: color(style, paint),
+    };
+    [
+        side(
+            &border.border_top_width,
+            border.border_top_style,
+            &border.border_top_color,
+        ),
+        side(
+            &border.border_right_width,
+            border.border_right_style,
+            &border.border_right_color,
+        ),
+        side(
+            &border.border_bottom_width,
+            border.border_bottom_style,
+            &border.border_bottom_color,
+        ),
+        side(
+            &border.border_left_width,
+            border.border_left_style,
+            &border.border_left_color,
+        ),
+    ]
+}
+
+/// Draws the border that fills an area, in pixels.
+pub(super) fn draw_side(side: &Side, area: Rect, is_flat: bool, shapes: &mut Vec<Shape>) {
+    let (width, length) = if is_flat {
+        (area.height(), area.width())
+    } else {
+        (area.width(), area.height())
+    };
+    if width <= 0.0 || length <= 0.0 {
+        return;
+    }
+    let mut add = |middle: f64, width: f64| {
+        let line = if is_flat {
+            let y = area.y0 + middle;
+            Line::new((area.x0, y), (area.x1, y))
+        } else {
+            let x = area.x0 + middle;
+            Line::new((x, area.y0), (x, area.y1))
+        };
+        shapes.push(Shape {
+            top: area.y0,
+            bottom: area.y1,
+            path: line.to_path(0.1),
+            color: side.color,
+            line: Some(stroke(side.style, width, length)),
+        });
+    };
+    if side.style == BorderStyle::Double && width >= 3.0 {
+        add(width / 6.0, width / 3.0);
+        add(width * 5.0 / 6.0, width / 3.0);
+    } else {
+        add(width / 2.0, width);
+    }
 }
 
 /// How an element is seen, in CSS pixels.
@@ -353,41 +440,10 @@ impl Look {
     /// None if there is nothing to draw.
     fn read(document: &BaseDocument, element: NodeId, ends: [NodeId; 2]) -> Option<Self> {
         let style = document.get_node(element)?.primary_styles()?;
-        let border = style.get_border();
-        let current = style.clone_color();
-        let color = |color: &StyleColor| color.resolve_to_absolute(&current).as_color_color();
-        let side = |width: &BorderSideWidth, style: BorderStyle, line: &StyleColor| Side {
-            width: if style.none_or_hidden() {
-                0.0
-            } else {
-                width.0.to_f32_px()
-            },
-            style,
-            color: color(line),
-        };
-        let top = side(
-            &border.border_top_width,
-            border.border_top_style,
-            &border.border_top_color,
-        );
-        let right = side(
-            &border.border_right_width,
-            border.border_right_style,
-            &border.border_right_color,
-        );
-        let bottom = side(
-            &border.border_bottom_width,
-            border.border_bottom_style,
-            &border.border_bottom_color,
-        );
-        let left = side(
-            &border.border_left_width,
-            border.border_left_style,
-            &border.border_left_color,
-        );
-        let paper = color(&style.get_background().background_color);
-        let sides = [&top, &right, &bottom, &left];
-        if paper.components[3] == 0.0 && sides.iter().all(|side| side.width == 0.0) {
+        let [top, right, bottom, left] = sides(&style);
+        let paper = color(&style, &style.get_background().background_color);
+        let all = [&top, &right, &bottom, &left];
+        if paper.components[3] == 0.0 && all.iter().all(|side| side.width == 0.0) {
             return None;
         }
         let padding = style.get_padding();
@@ -407,7 +463,7 @@ impl Look {
             margins: [start.0, end.0],
             paddings: [start.1, end.1],
             is_rtl: style.clone_direction() == Direction::Rtl,
-            radius: length(&border.border_top_left_radius.0.width.0),
+            radius: length(&style.get_border().border_top_left_radius.0.width.0),
             top,
             right,
             bottom,
@@ -502,33 +558,14 @@ impl Look {
             });
             return;
         }
-        let (x0, y0, x1, y1) = (outer.x0, outer.y0, outer.x1, outer.y1);
-        for (side, width, from, to, inside) in [
-            (&self.top, widths.y0, (x0, y0), (x1, y0), (0.0, 1.0)),
-            (&self.right, widths.x1, (x1, y0), (x1, y1), (-1.0, 0.0)),
-            (&self.bottom, widths.y1, (x0, y1), (x1, y1), (0.0, -1.0)),
-            (&self.left, widths.x0, (x0, y0), (x0, y1), (1.0, 0.0)),
+        let Rect { x0, y0, x1, y1 } = outer;
+        for (side, area, is_flat) in [
+            (&self.top, Rect::new(x0, y0, x1, y0 + widths.y0), true),
+            (&self.right, Rect::new(x1 - widths.x1, y0, x1, y1), false),
+            (&self.bottom, Rect::new(x0, y1 - widths.y1, x1, y1), true),
+            (&self.left, Rect::new(x0, y0, x0 + widths.x0, y1), false),
         ] {
-            if width == 0.0 {
-                continue;
-            }
-            let mut add = |middle: f64, width: f64| {
-                let away = Vec2::from(inside) * middle;
-                let line = Line::new(Point::from(from) + away, Point::from(to) + away);
-                shapes.push(Shape {
-                    top: outer.y0,
-                    bottom: outer.y1,
-                    path: line.to_path(0.1),
-                    color: side.color,
-                    line: Some(stroke(side.style, width, outer.width())),
-                });
-            };
-            if side.style == BorderStyle::Double && width >= 3.0 {
-                add(width / 6.0, width / 3.0);
-                add(width * 5.0 / 6.0, width / 3.0);
-            } else {
-                add(width / 2.0, width);
-            }
+            draw_side(side, area, is_flat, shapes);
         }
     }
 }

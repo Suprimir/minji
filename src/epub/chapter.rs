@@ -34,6 +34,7 @@ use super::{
     package,
     pages::{self, Breaks, Page},
     ruby::{self, Reading},
+    tables::{self, Tables},
     text::{Lines, Text},
     vertical::{self, Turn, Writer},
 };
@@ -255,6 +256,7 @@ pub struct EpubChapter {
     combined: HashSet<NodeId>,
     formulas: Formulas,
     frames: Frames,
+    tables: Tables,
     /// Whether some letters have signs next to them.
     has_signs: bool,
     signs: Vec<emphasis::Placed>,
@@ -384,6 +386,7 @@ impl EpubChapter {
             combined: HashSet::new(),
             formulas: Formulas::default(),
             frames: Frames::default(),
+            tables: Tables::default(),
             has_signs: false,
             signs: Vec::new(),
             marks: Vec::new(),
@@ -411,6 +414,7 @@ impl EpubChapter {
                     chapter.document.resolve_stylist(0.0);
                     chapter.frames = Frames::prepare(&mut chapter.document);
                     chapter.has_signs = emphasis::prepare(&mut chapter.document);
+                    chapter.tables = Tables::prepare(&mut chapter.document, chapter.is_vertical);
                     chapter.readings = ruby::prepare(&mut chapter.document, chapter.is_vertical);
                     if !chapter.is_vertical {
                         chapter.formulas = Formulas::prepare(&mut chapter.document);
@@ -419,6 +423,7 @@ impl EpubChapter {
                     let by_default = chapter.wants_hyphens();
                     hyphens = hyphens::add(&mut chapter.document, &chapter.wishes, by_default);
                     chapter.breaks = pages::find_breaks(&chapter.document, &styles);
+                    chapter.tables.join(&mut chapter.breaks);
                     chapter.arrange();
                     is_placed = true;
                 }
@@ -463,6 +468,7 @@ impl EpubChapter {
             }
         }
         chapter.place_formulas(true);
+        chapter.place_captions();
         let mut ours = chapter.formulas.added.clone();
         ours.insert(chapter.style);
         ours.extend(&chapter.frames.added);
@@ -474,8 +480,15 @@ impl EpubChapter {
 
     /// Applies our rules and places everything.
     fn arrange(&mut self) {
+        self.tables.make_no_space(&mut self.document);
         self.apply_styles();
         self.document.resolve_at_time_origin();
+    }
+
+    fn place_captions(&mut self) {
+        if self.tables.make_space(&mut self.document) {
+            self.document.resolve_at_time_origin();
+        }
     }
 
     fn apply_styles(&mut self) {
@@ -502,10 +515,11 @@ impl EpubChapter {
             "*{writing-mode:horizontal-tb!important}".to_owned()
         };
         let css = format!(
-            "{}\n{own}\n{turn}\n{}{}{}{}{}",
+            "{}\n{own}\n{turn}\n{}{}{}{}{}{}",
             self.initials,
             frames::CSS,
             emphasis::CSS,
+            tables::CSS,
             direction::CSS,
             ruby::CSS,
             math::CSS
@@ -595,6 +609,7 @@ impl EpubChapter {
         if !self.is_vertical {
             self.frames.find(&self.document, self.lines.texts());
         }
+        self.tables.find(&self.document, &mut self.lines);
         if self.has_signs {
             let (combined, is_vertical) = (&self.combined, self.is_vertical);
             self.signs = emphasis::place(&self.document, self.lines.texts(), combined, is_vertical);
@@ -703,6 +718,7 @@ impl EpubChapter {
             }
             self.arrange();
             self.place_formulas(has_other_letters);
+            self.place_captions();
             self.cut()
         })
     }
@@ -1089,7 +1105,8 @@ impl EpubChapter {
         }
         let lines = &self.lines;
         let bottom = top + if is_vertical { width } else { height } as f32;
-        self.frames.draw(scene, place, (top, bottom));
+        let shapes = self.tables.shapes().iter().chain(self.frames.shapes());
+        frames::draw(shapes, scene, place, (top, bottom));
         for sign in self
             .signs
             .iter()

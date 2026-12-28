@@ -20,6 +20,7 @@ mod path;
 mod protection;
 mod references;
 mod ruby;
+mod tables;
 mod text;
 mod vertical;
 

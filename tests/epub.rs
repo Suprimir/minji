@@ -1500,3 +1500,142 @@ fn draws_signs_next_to_the_letters() {
     let middle = f32::midpoint(letter.left, letter.right);
     assert!(!places.is_empty() && places.iter().all(|&(x, _)| x > middle));
 }
+
+/// A chapter with its style, in a page of 300 pixels without space around the text.
+fn table_chapter(style: &str, body: &str) -> minji::EpubChapter {
+    let chapter = format!(
+        "<html><head><style>body{{font:20px/1 serif}}table{{border-spacing:0}}\
+         td{{padding:0}}{style}</style></head><body>{body}</body></html>"
+    );
+    let (mut book, mut layout) = with_chapter(&chapter, &[]);
+    (layout.width, layout.height) = (300.0, 300.0);
+    book.chapter(0, &layout).unwrap()
+}
+
+#[test]
+fn shows_the_titles_of_tables() {
+    let place = |chapter: &minji::EpubChapter, word: &str| {
+        let range = chapter.find(word).remove(0);
+        chapter.bounds(range)[0]
+    };
+    for (side, is_above) in [("top", true), ("bottom", false)] {
+        let mut chapter = table_chapter(
+            &format!("p{{margin:10px 0}}table{{margin:30px 0}}caption{{caption-side:{side}}}"),
+            "<p>before</p><table id='t'><caption>title</caption><tr><td>a wide cell</td></tr>\
+             </table><p>after</p>",
+        );
+        for width in [300.0, 200.0] {
+            let mut layout = chapter.layout().clone();
+            layout.width = width;
+            chapter.set_layout(&layout).unwrap();
+            let [before, title, cell, after] =
+                ["before", "title", "cell", "after"].map(|word| place(&chapter, word));
+            let (first, second) = if is_above {
+                (title, cell)
+            } else {
+                (cell, title)
+            };
+            // The space of the paragraphs is part of the one of the table.
+            assert!((first.top - before.top - 50.0).abs() < 2.0);
+            assert!((second.top - first.top - 20.0).abs() < 2.0);
+            assert!((after.top - second.top - 50.0).abs() < 2.0);
+            let top = chapter.part_top("t").unwrap();
+            // The letters are higher than their line.
+            assert!((top - first.top).abs() < 5.0);
+        }
+    }
+}
+
+#[test]
+fn keeps_the_title_in_the_page_of_its_table() {
+    let row = "<tr><td>row</td></tr>";
+    let filler = "<p style='margin:0'>line</p>".repeat(12);
+    let chapter = table_chapter(
+        "",
+        &format!(
+            "{filler}<table><caption>title</caption>{}</table>",
+            row.repeat(4)
+        ),
+    );
+    let title = chapter.text_page(chapter.find("title")[0].start);
+    assert_eq!(title, chapter.text_page(chapter.find("row")[0].start));
+    let chapter = table_chapter(
+        "table{page-break-before:always}",
+        &format!("<p>one</p><table><caption>title</caption>{row}</table>"),
+    );
+    let page = |word| chapter.text_page(chapter.find(word)[0].start);
+    assert_eq!([page("one"), page("title"), page("row")], [0, 1, 1]);
+}
+
+#[test]
+fn draws_the_borders_that_cells_share() {
+    let count = |chapter: &mut minji::EpubChapter, area: minji::Rect| {
+        let image = chapter.draw(0.0, 300.0).unwrap();
+        let mut count = 0;
+        for y in area.top as u32..area.bottom as u32 {
+            for x in area.left as u32..area.right as u32 {
+                count += usize::from(pixel(&image, x, y) == RED);
+            }
+        }
+        count
+    };
+    let shared = "table{border-collapse:collapse}td{width:50px;height:30px}";
+    let all = minji::Rect {
+        left: 0.0,
+        top: 0.0,
+        right: 300.0,
+        bottom: 300.0,
+    };
+    // The line between two rows does not go through a cell of both.
+    let mut chapter = table_chapter(
+        &format!("{shared}td{{border:2px solid red}}"),
+        "<table><tr><td rowspan='9'>a</td><td>b</td></tr><tr><td>c</td></tr></table>",
+    );
+    let letter = |word: &str| chapter.bounds(chapter.find(word)[0].clone())[0];
+    let [a, b, c] = ["a", "b", "c"].map(letter);
+    let line = |from: minji::Rect| minji::Rect {
+        top: f32::midpoint(b.top, b.bottom),
+        bottom: f32::midpoint(c.top, c.bottom),
+        ..from
+    };
+    assert!(c.left > a.right && c.left == b.left);
+    assert_eq!(count(&mut chapter, line(a)), 0);
+    assert!(count(&mut chapter, line(b)) >= 2 * 6);
+    // Those of the table are drawn once, even if its cells have none.
+    let mut chapter = table_chapter(
+        &format!("{shared}table{{border:2px solid red;margin:10px}}"),
+        "<table><tr><td>a</td><td>b</td></tr></table>",
+    );
+    let lines = 2 * (2 * 100 + 2 * 30);
+    assert!(count(&mut chapter, all).abs_diff(lines) < 30);
+    // Hidden ones are over the others.
+    let mut chapter = table_chapter(
+        &format!("{shared}table{{border:2px solid red}}td{{border-style:hidden}}"),
+        "<table><tr><td>a</td><td>b</td></tr></table>",
+    );
+    assert_eq!(count(&mut chapter, all), 0);
+}
+
+#[test]
+fn gives_the_columns_their_part_of_the_table() {
+    let left = |table: &str, style: &str| {
+        let chapter = table_chapter(style, table);
+        let letter = |word: &str| chapter.bounds(chapter.find(word)[0].clone())[0].left;
+        letter("b") - letter("a")
+    };
+    let table = "<table width='200'><tr><td width='20%'>a</td><td>b</td></tr></table>";
+    assert!((left(table, "") - 40.0).abs() < 2.0);
+    // The width of a cell of two columns is not that of the first one.
+    let table = "<table><tr><td colspan='2' width='200'>c</td></tr>\
+                 <tr><td>a</td><td>b</td></tr></table>";
+    assert!(left(table, "") < 120.0);
+    // The space between the lines of the cells comes from the `border` of the table.
+    let table = "<table border='1'><tr><td>a</td><td>b</td></tr></table>";
+    let plain = table.replace("border='1'", "border='0'");
+    assert!((left(table, "") - left(&plain, "") - 2.0).abs() < 0.6);
+    assert!((left(table, "td{border:0}") - left(&plain, "")).abs() < 0.6);
+    // Too many columns.
+    let table = "<table><tr><td colspan='65535' rowspan='65535'>a</td>\
+                 <td colspan='0'>b</td></tr></table>";
+    left(table, "");
+}

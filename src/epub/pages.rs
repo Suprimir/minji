@@ -19,7 +19,7 @@ const MAX_PAGES: usize = 100_000;
 const SMALL: f32 = 1.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum Break {
+pub(super) enum Break {
     #[default]
     Auto,
     /// Always a new page.
@@ -31,8 +31,8 @@ enum Break {
 /// What an element asks for about the pages.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Breaks {
-    before: Break,
-    after: Break,
+    pub before: Break,
+    pub after: Break,
     /// Its content should stay together.
     whole: bool,
 }
@@ -280,7 +280,8 @@ impl Content {
             }
             if let Some(breaks) = breaks
                 .get(&place.node)
-                .filter(|_| node.is_or_contains_block())
+                // The titles of tables are placed apart.
+                .filter(|_| node.is_or_contains_block() || &*element.name.local == "caption")
             {
                 let margin = &node.final_layout().margin;
                 let margin = turn.sides(Rect {
