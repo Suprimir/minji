@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-use crate::{Error, Image, archive::Archive, clean_text, xml::Element};
+use crate::{Area, Error, Image, archive::Archive, clean_text, image::Pixels, xml::Element};
 
 const MAX_PAGE_BYTES: u64 = 64 << 20;
 const MAX_INFO_BYTES: u64 = 1 << 20;
@@ -93,8 +93,61 @@ impl<R: Read + Seek> Comic<R> {
     ///
     /// An error affects only this page; the others can still be drawn.
     pub fn page(&mut self, page: usize) -> Result<Image, Error> {
+        Image::decode(&self.read(page)?)
+    }
+
+    /// Decodes a page to draw it later in one or more sizes. Page zero is the cover.
+    ///
+    /// An error affects only this page; the others can still be drawn.
+    pub fn load(&mut self, page: usize) -> Result<ComicPage, Error> {
+        Pixels::decode(&self.read(page)?).map(ComicPage)
+    }
+
+    fn read(&mut self, page: usize) -> Result<Vec<u8>, Error> {
         let entry = self.pages.get(page).ok_or(Error::PageNotFound)?.entry;
-        Image::decode(&self.archive.read(entry, MAX_PAGE_BYTES)?)
+        self.archive.read(entry, MAX_PAGE_BYTES)
+    }
+}
+
+/// A decoded page. In gray it takes a byte for each pixel, so keeping some is cheap.
+pub struct ComicPage(Pixels);
+
+impl ComicPage {
+    /// In pixels, as in the file.
+    pub fn width(&self) -> u32 {
+        self.0.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.0.height
+    }
+
+    /// The page at its original size.
+    pub fn image(&self) -> Image {
+        self.0.to_image()
+    }
+
+    /// The whole page with another size.
+    pub fn draw(&self, width: u32, height: u32) -> Result<Image, Error> {
+        let area = Area {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        self.0.draw(width, height, area)
+    }
+
+    /// Only a part of what [`draw`](Self::draw) gives, which takes less. The parts fit
+    /// together without a seam.
+    pub fn draw_area(&self, width: u32, height: u32, area: Area) -> Result<Image, Error> {
+        self.0.draw(width, height, area)
+    }
+}
+
+impl std::fmt::Debug for ComicPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ComicPage({}x{})", self.width(), self.height())
     }
 }
 

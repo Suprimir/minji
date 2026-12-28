@@ -7,7 +7,7 @@
 use std::io::{Cursor, Write};
 
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
-use minji::{Comic, Error};
+use minji::{Area, Comic, Error};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 /// A small picture, different for each `seed`. Its 256 colors fit in a GIF.
@@ -168,4 +168,107 @@ fn never_panics_with_damaged_files() {
             }
         }
     }
+}
+
+/// What the page has at the middle of each quarter.
+fn quarters(image: &minji::Image) -> [[u8; 4]; 4] {
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| {
+        let at = (height * y / 4 * width + width * x / 4) * 4;
+        let pixel: [u8; 4] = image.rgba()[at..at + 4].try_into().unwrap();
+        // What is not seen can have any color.
+        if pixel[3] == 0 { [0; 4] } else { pixel }
+    })
+}
+
+#[test]
+fn draws_a_page_with_another_size() {
+    // Each quarter of one color, in every way of keeping them that a PNG has.
+    let colors = [
+        [255, 0, 0, 255],
+        [0, 200, 0, 255],
+        [10, 20, 30, 255],
+        [250; 4],
+    ];
+    let seen = [colors[0], colors[1], colors[2], [250, 250, 250, 255]];
+    let color = RgbaImage::from_fn(200, 120, |x, y| {
+        Rgba(seen[usize::from(x >= 100) + 2 * usize::from(y >= 60)])
+    });
+    let clear = RgbaImage::from_fn(200, 120, |x, y| {
+        // The transparent part is green, which must not be seen at its edge.
+        Rgba(if x < 100 && y < 60 {
+            [255, 0, 0, 128]
+        } else {
+            [0, 255, 0, 0]
+        })
+    });
+    let png = |image: DynamicImage| {
+        let mut bytes = Cursor::new(Vec::new());
+        image.write_to(&mut bytes, ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    let color = DynamicImage::ImageRgba8(color);
+    let mut comic = open(archive(&[
+        ("1.png", &png(color.to_luma8().into())),
+        ("2.png", &png(color.to_rgb8().into())),
+        ("3.png", &png(color.clone())),
+        ("4.png", &png(clear.into())),
+    ]))
+    .unwrap();
+    for (width, height) in [(200, 120), (90, 61), (333, 170)] {
+        for number in 0..4 {
+            let page = comic.load(number).unwrap();
+            assert_eq!((page.width(), page.height()), (200, 120));
+            assert_eq!(page.image(), comic.page(number).unwrap());
+            let drawn = page.draw(width, height).unwrap();
+            assert_eq!((drawn.width(), drawn.height()), (width, height));
+            assert_eq!(quarters(&drawn), quarters(&page.image()), "page {number}");
+            // Two parts, one beside the other, are the same as the whole.
+            let area = |x, width| Area {
+                x,
+                y: 7,
+                width,
+                height: 40,
+            };
+            let left = page.draw_area(width, height, area(0, 37)).unwrap();
+            let right = page.draw_area(width, height, area(37, width - 37)).unwrap();
+            let row = width as usize * 4;
+            for (y, line) in drawn.rgba().chunks(row).skip(7).take(40).enumerate() {
+                assert_eq!(&line[..37 * 4], &left.rgba()[y * 37 * 4..][..37 * 4]);
+                let rest = row - 37 * 4;
+                assert_eq!(&line[37 * 4..], &right.rgba()[y * rest..][..rest]);
+            }
+        }
+        let faint = comic.load(3).unwrap().draw(width, height).unwrap();
+        let mut green = faint.rgba().as_chunks::<4>().0.iter();
+        assert!(green.all(|pixel| pixel[3] == 0 || pixel[1] < 3));
+    }
+}
+
+#[test]
+fn rejects_sizes_that_make_no_sense() {
+    let png = encode(&picture(1), ImageFormat::Png);
+    let page = open(archive(&[("1.png", &png)])).unwrap().load(0).unwrap();
+    let area = |x, y, width, height| Area {
+        x,
+        y,
+        width,
+        height,
+    };
+    assert!(matches!(page.draw(0, 5), Err(Error::InvalidLayout)));
+    for area in [
+        area(5, 0, 6, 1),
+        area(0, 9, 1, 2),
+        area(u32::MAX, 0, 2, 1),
+        area(0, 0, 0, 1),
+    ] {
+        assert!(matches!(
+            page.draw_area(10, 10, area),
+            Err(Error::InvalidLayout)
+        ));
+    }
+    assert!(matches!(page.draw(8000, 8000), Err(Error::TooLarge)));
+    // A small part of something very large is fine.
+    let part = page.draw_area(u32::MAX, u32::MAX, area(1 << 31, 1 << 31, 20, 20));
+    assert_eq!(part.unwrap().rgba().len(), 1600);
 }

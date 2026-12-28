@@ -8,6 +8,8 @@
 //! from neighbors that have not been filtered, so their edges are kept apart
 //! and the filter runs when the whole row is ready.
 
+use std::{iter::Enumerate, slice::ChunksExactMut, sync::mpsc, thread};
+
 use fearless_simd::{Level, Simd, dispatch, i16x8, prelude::*, u8x16};
 
 use super::{
@@ -22,6 +24,12 @@ use super::{
     },
 };
 use crate::Error;
+
+/// From this many pixels on, two threads are faster than one.
+/// The tests have pictures at both sides of theirs.
+const LARGE: usize = if cfg!(test) { 10_000 } else { 500_000 };
+/// Rows that can wait for the second thread.
+const BANDS_WAITING: usize = 8;
 
 /// The size of the image, from its first ten bytes.
 pub fn dimensions(data: &[u8]) -> Result<(u32, u32), Error> {
@@ -266,11 +274,7 @@ struct Decoder<'a> {
     height: usize,
     columns: usize,
     above: Vec<Above>,
-    /// The filter for each macroblock of the row, and whether it includes the
-    /// edges inside.
-    filters: Vec<Option<(Strength, bool)>>,
     residual: Residual,
-    window: Window,
 }
 
 impl<'a> Decoder<'a> {
@@ -299,64 +303,75 @@ impl<'a> Decoder<'a> {
                 };
                 columns
             ],
-            filters: vec![None; columns],
             residual: Residual {
                 values: [[0; 16]; 24],
                 luma: Steps::default(),
                 chroma: Steps::default(),
                 kinds: [Kind::Empty; 24],
             },
-            window: Window::new(columns),
         }
     }
 
-    fn run_best(self, output: &mut [[u8; 4]]) -> Result<(), Error> {
-        // Uses the best vector instructions that this processor has.
-        dispatch!(Level::new(), simd => self.run(simd, output))
+    fn run_best(mut self, output: &mut [[u8; 4]]) -> Result<(), Error> {
+        let mut finisher = Finisher::new(&self, output);
+        if self.width * self.height >= LARGE && self.run_with_helper(&mut finisher)? {
+            return Ok(());
+        }
+        let mut band = Band::new(self.columns);
+        for row in 0..self.height.div_ceil(16) {
+            self.decode_best(row, &mut band)?;
+            finisher.finish_best(&band);
+        }
+        Ok(())
     }
 
-    fn run<S: Simd>(mut self, simd: S, output: &mut [[u8; 4]]) -> Result<(), Error> {
-        let rows = self.height.div_ceil(16);
-        let mut converter = Converter::default();
-        let mut lines = output.chunks_exact_mut(self.width).enumerate();
-        for row in 0..rows {
-            simd.vectorize(
-                #[inline(always)]
-                || self.decode_row(simd, row),
-            );
-            let partition = &self.partitions[row % self.partitions.len()];
-            if self.modes.is_exhausted() || partition.is_exhausted() {
-                return Err(damaged("the WebP image is cut"));
-            }
-            let is_simple = self.header.simple_filter;
-            simd.vectorize(
-                #[inline(always)]
-                || self.window.filter(simd, &self.filters, is_simple, row),
-            );
-            // The next row can still change the last 8 lines of luma and 4 of
-            // chroma, which the smoothing of the chroma needs too.
-            let ready = if row + 1 == rows {
-                self.height
-            } else {
-                row * 16 + 7
+    /// Decodes the rows here while another thread finishes them. Returns false, with
+    /// nothing done, if the system does not give one.
+    fn run_with_helper(&mut self, finisher: &mut Finisher) -> Result<bool, Error> {
+        let (send, ready) = mpsc::sync_channel::<Band>(BANDS_WAITING);
+        let (give_back, free) = mpsc::channel();
+        for _ in 0..=BANDS_WAITING {
+            // The other end is still here.
+            let _ = give_back.send(Band::new(self.columns));
+        }
+        // Moved, as the other thread ends when there is no one to send it more.
+        thread::scope(move |scope| {
+            let send = send;
+            let finish = move || {
+                for band in ready {
+                    finisher.finish_best(&band);
+                    let _ = give_back.send(band);
+                }
             };
-            while lines.len() > self.height - ready {
-                let Some((y, line)) = lines.next() else { break };
-                simd.vectorize(
-                    #[inline(always)]
-                    || {
-                        self.window
-                            .convert(simd, &mut converter, y, row, self.height, line)
-                    },
-                );
+            let helper = thread::Builder::new().stack_size(256 << 10);
+            if helper.spawn_scoped(scope, finish).is_err() {
+                return Ok(false);
             }
-            self.window.advance();
+            for row in 0..self.height.div_ceil(16) {
+                // They only fail if the other thread has failed, and then so does this.
+                let Ok(mut band) = free.recv() else { break };
+                self.decode_best(row, &mut band)?;
+                if send.send(band).is_err() {
+                    break;
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    /// Uses the best vector instructions that this processor has.
+    fn decode_best(&mut self, row: usize, band: &mut Band) -> Result<(), Error> {
+        dispatch!(Level::new(), simd => self.decode_row(simd, row, band));
+        let partition = &self.partitions[row % self.partitions.len()];
+        if self.modes.is_exhausted() || partition.is_exhausted() {
+            return Err(damaged("the WebP image is cut"));
         }
         Ok(())
     }
 
     #[inline(always)]
-    fn decode_row<S: Simd>(&mut self, simd: S, row: usize) {
+    fn decode_row<S: Simd>(&mut self, simd: S, row: usize, band: &mut Band) {
+        band.row = row;
         let count = self.partitions.len();
         let mut tokens = self.partitions[row % count];
         let mut modes = self.modes;
@@ -402,7 +417,7 @@ impl<'a> Decoder<'a> {
                     [&mut above.filled, &mut left_filled],
                 );
             }
-            self.filters[column] = segment.filter[usize::from(is_small)]
+            band.filters[column] = segment.filter[usize::from(is_small)]
                 .map(|strength| (strength, is_small || has_residual));
 
             let residual = has_residual.then_some(&mut self.residual);
@@ -414,7 +429,7 @@ impl<'a> Decoder<'a> {
                 (&luma, chroma),
                 residual,
             );
-            self.window.store(&areas, column);
+            band.store(&areas, column);
         }
         self.partitions[row % count] = tokens;
         self.modes = modes;
@@ -824,6 +839,85 @@ fn add_block<S: Simd>(
     *values = [0; 16];
 }
 
+/// A row of macroblocks of each plane, not filtered yet.
+struct Band {
+    row: usize,
+    luma: Vec<u8>,
+    blue: Vec<u8>,
+    red: Vec<u8>,
+    stride: usize,
+    /// The filter for each macroblock, and whether it includes the edges inside.
+    filters: Vec<Option<(Strength, bool)>>,
+}
+
+impl Band {
+    fn new(columns: usize) -> Self {
+        let stride = columns * 16;
+        Self {
+            row: 0,
+            luma: vec![0; stride * 16],
+            blue: vec![0; stride * 4],
+            red: vec![0; stride * 4],
+            stride,
+            filters: vec![None; columns],
+        }
+    }
+
+    #[inline(always)]
+    fn store(&mut self, areas: &Areas, column: usize) {
+        copy_area::<16>(&areas.luma, &mut self.luma, self.stride, column);
+        copy_area::<8>(&areas.blue, &mut self.blue, self.stride / 2, column);
+        copy_area::<8>(&areas.red, &mut self.red, self.stride / 2, column);
+    }
+}
+
+/// Filters the rows and converts them to the colors of the output, in order.
+struct Finisher<'a> {
+    window: Window,
+    converter: Converter,
+    lines: Enumerate<ChunksExactMut<'a, [u8; 4]>>,
+    height: usize,
+    is_simple: bool,
+}
+
+impl<'a> Finisher<'a> {
+    fn new(decoder: &Decoder, output: &'a mut [[u8; 4]]) -> Self {
+        Self {
+            window: Window::new(decoder.columns),
+            converter: Converter::default(),
+            lines: output.chunks_exact_mut(decoder.width).enumerate(),
+            height: decoder.height,
+            is_simple: decoder.header.simple_filter,
+        }
+    }
+
+    fn finish_best(&mut self, band: &Band) {
+        dispatch!(Level::new(), simd => self.finish(simd, band));
+    }
+
+    #[inline(always)]
+    fn finish<S: Simd>(&mut self, simd: S, band: &Band) {
+        let row = band.row;
+        self.window.advance(band);
+        self.window.filter(simd, &band.filters, self.is_simple, row);
+        // The next row can still change the last 8 lines of luma and 4 of
+        // chroma, which the smoothing of the chroma needs too.
+        let ready = if row + 1 == self.height.div_ceil(16) {
+            self.height
+        } else {
+            row * 16 + 7
+        };
+        while self.lines.len() > self.height - ready {
+            let Some((y, line)) = self.lines.next() else {
+                break;
+            };
+            let converter = &mut self.converter;
+            self.window
+                .convert(simd, converter, y, row, self.height, line);
+        }
+    }
+}
+
 /// The last two rows of macroblocks of each plane, to filter and convert them.
 struct Window {
     luma: Vec<u8>,
@@ -843,19 +937,16 @@ impl Window {
         }
     }
 
-    /// Copies a macroblock to the second row.
-    #[inline(always)]
-    fn store(&mut self, areas: &Areas, column: usize) {
-        copy_area::<16>(&areas.luma, &mut self.luma, self.stride, column);
-        copy_area::<8>(&areas.blue, &mut self.blue, self.stride / 2, column);
-        copy_area::<8>(&areas.red, &mut self.red, self.stride / 2, column);
-    }
-
-    /// Moves the second row to the first.
-    fn advance(&mut self) {
-        for plane in [&mut self.luma, &mut self.blue, &mut self.red] {
+    /// Moves the second row to the first, and puts another there.
+    fn advance(&mut self, band: &Band) {
+        for (plane, new) in [
+            (&mut self.luma, &band.luma),
+            (&mut self.blue, &band.blue),
+            (&mut self.red, &band.red),
+        ] {
             let half = plane.len() / 2;
             plane.copy_within(half.., 0);
+            plane[half..].copy_from_slice(new);
         }
     }
 
@@ -1174,9 +1265,8 @@ fn split<S: Simd>(line: u8x16<S>) -> [[u8; 8]; 2] {
 
 #[inline(always)]
 fn copy_area<const N: usize>(area: &Area, plane: &mut [u8], stride: usize, column: usize) {
-    let second_row = &mut plane[N * stride + column * N..];
     let rows = area.as_chunks::<STRIDE>().0.iter().skip(1).take(N);
-    for (from, to) in rows.zip(second_row.chunks_mut(stride)) {
+    for (from, to) in rows.zip(plane[column * N..].chunks_mut(stride)) {
         to[..N].copy_from_slice(&from[1..=N]);
     }
 }

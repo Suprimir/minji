@@ -25,6 +25,20 @@ and Kindle support stay in Hanni.
    WebP and GIF, with the `zip`, `image` and `quick-xml` crates and our own WebP. A
    damaged page gives an error without hiding the others. CBR is step 4.
 
+   `Comic::load` keeps a decoded page to draw it with any size, or only a part, with our
+   own code in `src/resize.rs`. Pages in gray stay in gray until the end: turning them
+   into color took 47 of each 56 ms. Next to the comic helper of Hanni, which uses Qt,
+   on Linux and with both giving the same 1200x1000 frame:
+   - Three manga in gray: 11 to 14 ms for a new page and not 14 to 17, with about 35% less
+     memory. PNG in color takes a third less, JPEG up to 8% less, and WebP between the same
+     and 6% more, even with a second thread for the end of its work.
+   - Drawing the same page again takes the same in gray and 2 to 3 ms more in color.
+   - Qt looks only at a few pixels, so the dots of a manga become squares that are not
+     there. Minji looks at all: half of the error against the exact average (9 and not
+     17 of 255 in the same 48 pages).
+   - Still missing for Hanni: the size of a page without decoding it, and its original
+     file. Then a prototype as with PDF and EPUB, with CBR still in the old helper.
+
    WebP has our own decoder, in `src/webp`, written from RFC 6386 and RFC 9649
    without copying another one. It gives the same pixels as libwebp and takes a
    little less time with one thread. It replaced `webp-turbo`, which is about

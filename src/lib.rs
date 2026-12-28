@@ -29,11 +29,12 @@ mod error;
 mod fonts;
 mod image;
 mod pdf;
+mod resize;
 mod search;
 mod webp;
 mod xml;
 
-pub use comic::{Comic, ComicInfo};
+pub use comic::{Comic, ComicInfo, ComicPage};
 pub use epub::{
     Epub, EpubChapter, EpubHeading, EpubInfo, EpubLayout, EpubLink, EpubMark, EpubPlace, EpubStyle,
     EpubTarget, ReaderStyle,
