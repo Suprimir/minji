@@ -1305,3 +1305,47 @@ fn leaves_out_drawings_that_never_end() {
     assert_eq!(chapter.find("After").len(), 1);
     chapter.draw_page(0).unwrap();
 }
+
+#[test]
+fn places_text_that_goes_to_the_other_side() {
+    // From left to right, with the numbers in the order of the text.
+    let order = |chapter: &str| {
+        let (mut book, mut layout) = with_chapter(&format!("<body>{chapter}</body>"), &[]);
+        layout.width = 600.0;
+        let mut chapter = book.chapter(0, &layout).unwrap();
+        chapter.draw_page(0).unwrap();
+        let text = chapter.text().to_owned();
+        assert!(!text.contains(['\u{2066}', '\u{2067}', '\u{2069}']));
+        let mut places: Vec<_> = text
+            .char_indices()
+            .filter(|(_, letter)| !letter.is_whitespace())
+            .map(|(at, letter)| {
+                let bounds = chapter.bounds(at..at + letter.len_utf8());
+                ((bounds[0].left * 10.0) as i32, letter)
+            })
+            .collect();
+        places.sort_unstable();
+        let line: String = places.iter().map(|(_, letter)| letter).collect();
+        (line, places[0].0 < 1000)
+    };
+    let line = |chapter: &str| order(chapter).0;
+    // Without saying that the name is apart, the number goes with it.
+    assert_eq!(line("<p dir='rtl'>א ab: 3 ב</p>"), "בab:3א");
+    assert_eq!(line("<p dir='rtl'>א <bdi>ab</bdi>: 3 ב</p>"), "ב3:abא");
+    assert_eq!(
+        line("<p dir='rtl'>א <i dir='LTR'>ab!</i>: 3 ב</p>"),
+        "ב3:ab!א"
+    );
+    assert_eq!(line("<p>a <span dir='rtl'>אב!</span> 1</p>"), "a!בא1");
+    assert_eq!(line("<p>a <bdo dir='rtl'>bcd</bdo> e</p>"), "adcbe");
+    assert_eq!(line("<p>a <bdo dir='ltr'>אבג</bdo> e</p>"), "aאבגe");
+    // It follows the first letter that is not of something apart.
+    assert_eq!(
+        order("<p dir='auto'>1 <bdi>a</bdi> אב</p>"),
+        ("באa1".into(), false)
+    );
+    assert_eq!(
+        order("<div dir='rtl'><p dir='auto'>1 a</p></div>"),
+        ("1a".into(), true)
+    );
+}

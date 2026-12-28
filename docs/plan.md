@@ -219,7 +219,8 @@ Each phase is one pull request and ends with results to review.
    files of the book, never the network nor other files. Large initials. Size of
    letter, with or without serifs, margins and colors that the reader chooses.
    - Of the 19 chapters of the trial, 14 have the height of Chromium within 0.6% and
-     one within 5%. A short one has its text in the same rows. Arabic is 12% shorter,
+     one within 5%. A short one has its text in the same rows. Arabic is 12% shorter
+     (only for its font, see below),
      vertical Japanese is wrong, and the book with a fixed design comes out blank.
    - Opening a chapter takes 141 ms (median), painting it 27 ms and changing its
      size 2 ms, with 59 MB. A chapter of 89,000 pixels takes 0.8 seconds.
@@ -329,7 +330,19 @@ Each phase is one pull request and ends with results to review.
      Blitz failed to place a chapter, which gives an error.
    - Still slow: thousands of readings (`<ruby>`) in one paragraph, up to 7 seconds, and
      formulas with 60,000 letters, 4.
-8. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
+8. **Arabic and Hebrew.** Done, in `src/epub/direction.rs`. Blitz only looked at the
+   direction of whole paragraphs. Now a part of a line can have its own (`dir`, `bdi` and
+   `bdo`), and `dir="auto"` follows the first letter.
+   - The 12% of difference with Chromium was only the font chosen for the spaces and
+     signs. With the same one, all the 4751 words of the chapter are in the same place.
+     With five other fonts, from 98% to 100%.
+   - In a book in Arabic and another in Hebrew, touching the middle of a word finds it in
+     15,187 of 15,211. The others have a sign there, as the Hebrew abbreviations with `"`.
+   - The direction that a style sheet gives to a part of a line (`unicode-bidi`) is not
+     followed. None of 36 books uses it.
+   - Found here, but in all languages: Blitz leaves out the margins, borders and padding
+     of a part of a line, such as a frame around some words.
+9. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
    PDF there, so it does not disappear with this step alone.
    Tried with a prototype that speaks the protocol of that helper, only on Linux:
    - The tests that Hanni has for reading, continuous reading and thumbnails pass. One

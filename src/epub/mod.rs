@@ -4,6 +4,7 @@
 
 mod chapter;
 mod css;
+mod direction;
 mod dom;
 mod drawing;
 mod fonts;

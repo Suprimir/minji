@@ -26,7 +26,7 @@ use blitz_traits::{
 };
 
 use super::{
-    dom, fonts,
+    direction, dom, fonts,
     hyphens::{self, Wishes},
     initials, limits,
     math::{self, Formulas},
@@ -347,6 +347,7 @@ impl EpubChapter {
         limits::check(&document)?;
         limits::empty_endless(&mut document);
         smooth_letters(&mut document);
+        direction::decide(&mut document);
         let page = match design {
             Design::Free => None,
             Design::Fixed(_) if is_picture => limits::picture_size(bytes),
@@ -458,7 +459,7 @@ impl EpubChapter {
             Some(_) => ":where(body){margin:0}".to_owned(),
             None => self.layout.css(),
         };
-        let direction = if self.is_vertical {
+        let turn = if self.is_vertical {
             // Its font can have other drawings for the signs.
             format!(
                 "html{{height:{}px!important;min-height:0!important;max-height:none!important;\
@@ -476,8 +477,9 @@ impl EpubChapter {
             "*{writing-mode:horizontal-tb!important}".to_owned()
         };
         let css = format!(
-            "{}\n{own}\n{direction}\n{}{}",
+            "{}\n{own}\n{turn}\n{}{}{}",
             self.initials,
+            direction::CSS,
             ruby::CSS,
             math::CSS
         );
