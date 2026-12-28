@@ -8,7 +8,7 @@ use zip::{ZipArchive, result::ZipError};
 
 use crate::Error;
 
-const MAX_ENTRIES: usize = 20_000;
+pub(crate) const MAX_ENTRIES: usize = 20_000;
 
 /// The files of a ZIP. Each one is read only when asked for.
 pub(crate) struct Archive<R> {

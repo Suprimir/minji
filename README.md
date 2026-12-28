@@ -4,16 +4,16 @@ An engine, written in Rust, that opens and draws PDF, EPUB and comic files the
 same way on Linux, Windows and macOS. It is being built for
 [Hanni](https://github.com/Suprimir/hanni), and other programs can use it too.
 
-**Experimental.** Today Minji recognizes the type of a file and draws CBZ comics
-with PNG, JPEG, WebP and GIF pages. It also draws PDF documents, finds and selects
+**Experimental.** Today Minji recognizes the type of a file and draws CBZ and
+CBR comics with PNG, JPEG, WebP and GIF pages. It also draws PDF documents, finds and selects
 their text, and reads their contents and links. Of EPUB books it reads the title,
 author, chapters, contents and cover, and draws each chapter in pages or as one long
 strip, with search, selection, highlights and links. Pages with a fixed design are fitted
 to the space, and words can be cut with hyphens in 24 languages. Japanese books
 can have small readings over their letters and text from top to bottom. MathML formulas
-are drawn too. It does not open CBR files.
+are drawn too. It does not open comics with a password or in several parts.
 
-A damaged PDF or EPUB can still take too much time or memory. Open files that you do not
+A damaged book can still take too much time or memory. Open files that you do not
 trust in a separate process with limits.
 
 ```sh

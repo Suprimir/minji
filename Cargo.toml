@@ -68,6 +68,8 @@ kurbo = "0.13"
 parley = { version = "=0.14.0", default-features = false }
 peniko = "0.6"
 quick-xml = { version = "0.43", features = ["escape-html"] }
+# Young and quick to change, so with an exact version. Only `src/rar.rs` uses it.
+rars = { version = "=0.13.6", default-features = false }
 sha1 = { version = "0.11", default-features = false }
 skrifa = "0.50"
 unicode-normalization = "0.1"
@@ -77,6 +79,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["webp"] }
+# To make the comics of the tests.
+rars = { version = "=0.13.6", default-features = false, features = ["write"] }
 
 # Without this, the tests that go through many instructions take a minute.
 [profile.dev.package."*"]

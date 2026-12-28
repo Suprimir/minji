@@ -5,22 +5,70 @@
 use std::{
     cmp::Ordering,
     fs::File,
-    io::{BufReader, Read, Seek},
+    io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
-use crate::{Area, Error, Image, archive::Archive, clean_text, image::Pixels, xml::Element};
+use crate::{
+    Area, Error, Image, archive::Archive, clean_text, image::Pixels, rar::Rar, xml::Element,
+};
 
 const MAX_PAGE_BYTES: u64 = 64 << 20;
 /// Where almost every picture has already said its size.
 const HEADER_BYTES: u64 = 16 << 10;
 const MAX_INFO_BYTES: u64 = 1 << 20;
 
-/// An open CBZ comic. Pages are read from the file only when asked for.
+/// An open CBZ or CBR comic. Pages are read from the file only when asked for.
 pub struct Comic<R> {
-    archive: Archive<R>,
+    files: Files<R>,
     pages: Vec<Page>,
     info: ComicInfo,
+}
+
+/// The content says which one it is, as the extension is often wrong.
+enum Files<R> {
+    Zip(Archive<R>),
+    // It is much larger.
+    Rar(Box<Rar>),
+}
+
+impl<R: Read + Seek> Files<R> {
+    fn new(mut reader: R) -> Result<Self, Error>
+    where
+        R: Send + 'static,
+    {
+        let mut start = Vec::new();
+        reader.seek(SeekFrom::Start(0))?;
+        let count = Rar::SIGNATURE.len() as u64;
+        reader.by_ref().take(count).read_to_end(&mut start)?;
+        reader.seek(SeekFrom::Start(0))?;
+        if start == Rar::SIGNATURE {
+            Rar::new(reader).map(|rar| Self::Rar(Box::new(rar)))
+        } else {
+            Archive::new(reader).map(Self::Zip)
+        }
+    }
+
+    fn names(&mut self) -> Result<Vec<(String, usize)>, Error> {
+        match self {
+            Self::Zip(zip) => zip.names(),
+            Self::Rar(rar) => Ok(rar.names()),
+        }
+    }
+
+    fn start(&mut self, entry: usize, count: u64) -> Result<Vec<u8>, Error> {
+        match self {
+            Self::Zip(zip) => zip.start(entry, count),
+            Self::Rar(rar) => rar.start(entry, count),
+        }
+    }
+
+    fn read(&mut self, entry: usize, limit: u64) -> Result<Vec<u8>, Error> {
+        match self {
+            Self::Zip(zip) => zip.read(entry, limit),
+            Self::Rar(rar) => rar.read(entry, limit),
+        }
+    }
 }
 
 struct Page {
@@ -46,11 +94,14 @@ impl Comic<BufReader<File>> {
 
 impl<R: Read + Seek> Comic<R> {
     /// Lists the pages in reading order, without decoding any of them.
-    pub fn new(reader: R) -> Result<Self, Error> {
-        let mut archive = Archive::new(reader)?;
+    pub fn new(reader: R) -> Result<Self, Error>
+    where
+        R: Send + 'static,
+    {
+        let mut files = Files::new(reader)?;
         let mut pages = Vec::new();
         let mut info_entry = None;
-        for (name, entry) in archive.names()? {
+        for (name, entry) in files.names()? {
             let base = name.rsplit('/').next().unwrap_or_default();
             if base.starts_with('.') || name.starts_with("__MACOSX/") {
                 continue;
@@ -67,14 +118,10 @@ impl<R: Read + Seek> Comic<R> {
         pages.sort_by(|a, b| reading_order(&a.name, &b.name));
         // The information is optional: a bad one must not hide the comic.
         let info = info_entry
-            .and_then(|entry| archive.read(entry, MAX_INFO_BYTES).ok())
+            .and_then(|entry| files.read(entry, MAX_INFO_BYTES).ok())
             .map(|xml| ComicInfo::parse(&xml))
             .unwrap_or_default();
-        Ok(Self {
-            archive,
-            pages,
-            info,
-        })
+        Ok(Self { files, pages, info })
     }
 
     pub fn info(&self) -> &ComicInfo {
@@ -95,7 +142,7 @@ impl<R: Read + Seek> Comic<R> {
     /// it takes much less, but a damaged one can still say its size.
     pub fn page_size(&mut self, page: usize) -> Result<(u32, u32), Error> {
         let entry = self.pages.get(page).ok_or(Error::PageNotFound)?.entry;
-        let start = self.archive.start(entry, HEADER_BYTES)?;
+        let start = self.files.start(entry, HEADER_BYTES)?;
         // A photograph can have a lot of information before.
         Pixels::size(&start).or_else(|_| Pixels::size(&self.read(page)?))
     }
@@ -122,7 +169,7 @@ impl<R: Read + Seek> Comic<R> {
 
     fn read(&mut self, page: usize) -> Result<Vec<u8>, Error> {
         let entry = self.pages.get(page).ok_or(Error::PageNotFound)?.entry;
-        self.archive.read(entry, MAX_PAGE_BYTES)
+        self.files.read(entry, MAX_PAGE_BYTES)
     }
 }
 

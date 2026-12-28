@@ -82,7 +82,7 @@ fn describe(path: &Path) -> Result<(), Box<dyn Error>> {
     let format = detect(path)?;
     println!("Format: {format:?}");
     match format {
-        Format::Zip => describe_comic(&Comic::open(path)?),
+        Format::Zip | Format::Rar => describe_comic(&Comic::open(path)?),
         Format::Pdf => describe_pdf(&Pdf::open(path)?),
         Format::Epub => describe_epub(&Epub::open(path)?),
         _ => {}
@@ -270,7 +270,7 @@ fn find(path: &Path, words: &str) -> Result<(), Box<dyn Error>> {
 
 fn save_page(path: &Path, page: usize, output: &Path) -> Result<(), Box<dyn Error>> {
     let image = match detect(path)? {
-        Format::Zip => Comic::open(path)?.page(page - 1)?,
+        Format::Zip | Format::Rar => Comic::open(path)?.page(page - 1)?,
         Format::Pdf => Pdf::open(path)?.page(page - 1, PDF_SCALE)?,
         Format::Epub => {
             // The first page of the chapter, with the design of the book.

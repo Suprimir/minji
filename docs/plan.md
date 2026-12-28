@@ -21,9 +21,9 @@ and Kindle support stay in Hanni.
 
 ## Steps
 
-1. **Comics.** CBZ is done: page order, cover, `ComicInfo.xml`, and PNG, JPEG,
+1. **Comics.** CBZ and CBR are done: page order, cover, `ComicInfo.xml`, and PNG, JPEG,
    WebP and GIF, with the `zip`, `image` and `quick-xml` crates and our own WebP. A
-   damaged page gives an error without hiding the others. CBR is step 4.
+   damaged page gives an error without hiding the others. For CBR, see step 4.
 
    `Comic::load` keeps a decoded page to draw it with any size, or only a part, with our
    own code in `src/resize.rs`. Pages in gray stay in gray until the end: turning them
@@ -43,7 +43,6 @@ and Kindle support stay in Hanni.
    tests for comics pass, and 780 requests with three manga get the same answers, with
    less than a pixel between the places. It decodes the next page while the reader looks
    at this one, so turning takes 6 ms and not 16. Jumping and scrolling take the same.
-   CBR goes on in the old helper.
 
    WebP has our own decoder, in `src/webp`, written from RFC 6386 and RFC 9649
    without copying another one. It gives the same pixels as libwebp and takes a
@@ -55,7 +54,21 @@ and Kindle support stay in Hanni.
 2. **PDF.** Done, except replacing the helper of Hanni. See [below](#pdf).
 3. **EPUB.** In progress: it opens books, but does not draw them. The CSS that books
    really use, not a whole browser. This is the largest step. See [below](#epub).
-4. **CBR.** Last. It depends on finding a RAR reader whose license fits.
+4. **CBR.** Done in `src/rar.rs`, the only file that knows about the `rars` crate, so that
+   it can be replaced with our own reader when Minji is more complete.
+   - `rars` (Apache-2.0) has some `unsafe`, while our code still has none, and is young: the
+     version is exact. Its authors say that it does not come from the source of unRAR.
+     `rar-reader`, without `unsafe`, is a port of libarchive and fails in the same places.
+   - A comic of 193 pages in 13 kinds of RAR, from 1.5 to 7, solid or not, gives the same
+     as in CBZ. The helper of Hanni, with libarchive, opens 7 of them. Of 323 small
+     archives that come with those crates, `rars` and `unrar` agree in all but 10, most
+     of them damaged.
+   - In a solid one each page needs all the ones before. They are unpacked as they are
+     needed and kept, up to 1 GiB: going from the start to the end of that comic takes
+     0.7 to 0.8 s once.
+   - The prototype passes the tests of Hanni with both formats and without libarchive.
+   - Not supported: passwords and comics in several parts, which give an error.
+   - Still missing: trying comics made with WinRAR by other people.
 
 The program also saves a page as an image, to test and compare results, and
 `cargo run --release --example speed -- FILE` measures the speed.

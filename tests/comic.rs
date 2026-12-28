@@ -8,6 +8,7 @@ use std::io::{Cursor, Write};
 
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use minji::{Area, Comic, Error};
+use rars::{ArchiveVersion, Builder};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 /// A small picture, different for each `seed`. Its 256 colors fit in a GIF.
@@ -35,6 +36,26 @@ fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
         zip.write_all(bytes).unwrap();
     }
     zip.finish().unwrap().into_inner()
+}
+
+/// Every kind of RAR that can hold a comic, and how each one is made.
+fn rar_kinds() -> impl Iterator<Item = (ArchiveVersion, bool, bool)> {
+    use ArchiveVersion::*;
+    let versions = [Rar15, Rar20, Rar29, Rar40, Rar50, Rar70];
+    let ways = [(false, true), (false, false), (true, false)];
+    versions
+        .into_iter()
+        .flat_map(move |version| ways.map(|(is_solid, is_stored)| (version, is_solid, is_stored)))
+}
+
+fn rar(files: &[(&str, &[u8])], kind: (ArchiveVersion, bool, bool)) -> Vec<u8> {
+    let (version, is_solid, is_stored) = kind;
+    let mut rar = Builder::new(version).solid(is_solid).store(is_stored);
+    for (name, bytes) in files {
+        rar.add_bytes(name.as_bytes().to_vec(), bytes.to_vec(), None, None)
+            .unwrap();
+    }
+    rar.to_bytes().unwrap()
 }
 
 fn open(bytes: Vec<u8>) -> Result<Comic<Cursor<Vec<u8>>>, Error> {
@@ -305,4 +326,105 @@ fn rejects_sizes_that_make_no_sense() {
     // A small part of something very large is fine.
     let part = page.draw_area(u32::MAX, u32::MAX, area(1 << 31, 1 << 31, 20, 20));
     assert_eq!(part.unwrap().rgba().len(), 1600);
+}
+
+#[test]
+fn opens_a_rar_like_a_zip() {
+    let formats = [
+        ImageFormat::Png,
+        ImageFormat::WebP,
+        ImageFormat::Gif,
+        ImageFormat::Jpeg,
+    ];
+    let pages: Vec<_> = (0..12)
+        .map(|number| encode(&picture(number), formats[usize::from(number) % 4]))
+        .collect();
+    let names: Vec<_> = (0..12).map(|number| format!("tomo/{number}.png")).collect();
+    let info = b"<ComicInfo><Title>Mine</Title><Manga>YesAndRightToLeft</Manga></ComicInfo>";
+    let mut files: Vec<(&str, &[u8])> = vec![("tomo/ComicInfo.xml", info), (".a.png", b"no")];
+    // Not in reading order.
+    for page in [3, 11, 0, 7, 1, 10, 2, 9, 4, 8, 5, 6] {
+        files.push((&names[page], &pages[page]));
+    }
+    let mut zip = open(archive(&files)).unwrap();
+    for kind in rar_kinds() {
+        let mut comic = open(rar(&files, kind)).unwrap();
+        assert_eq!(comic.info(), zip.info());
+        assert_eq!(comic.page_count(), 12);
+        // Forward, back and again: a solid one has to keep what it has passed.
+        for page in [0, 1, 11, 5, 2, 0, 11] {
+            assert_eq!(comic.page_name(page), zip.page_name(page), "{kind:?}");
+            assert_eq!(comic.page_size(page).unwrap(), (16, 16), "{kind:?}");
+            assert_eq!(comic.page_file(page).unwrap(), pages[page], "{kind:?}");
+            assert_eq!(comic.page(page).unwrap(), zip.page(page).unwrap());
+        }
+        assert!(matches!(comic.page(12), Err(Error::PageNotFound)));
+    }
+}
+
+#[test]
+fn a_damaged_page_of_a_rar_does_not_hide_the_others() {
+    let pages: Vec<_> = (1..4)
+        .map(|seed| encode(&picture(seed), ImageFormat::Png))
+        .collect();
+    let files = [
+        ("1.png", &pages[0][..]),
+        ("2.png", &pages[1]),
+        ("3.png", &pages[2]),
+    ];
+    for kind in rar_kinds().filter(|kind| kind.2) {
+        let mut bytes = rar(&files, kind);
+        let place = bytes.windows(pages[1].len()).position(|w| w == pages[1]);
+        bytes[place.unwrap() + 50] ^= 1;
+        let mut comic = open(bytes).unwrap();
+        assert!(comic.page(0).is_ok());
+        assert!(matches!(comic.page(1), Err(Error::Damaged(_))), "{kind:?}");
+        assert!(comic.page(2).is_ok());
+    }
+}
+
+#[test]
+fn a_large_file_in_a_solid_rar_does_not_hide_the_others() {
+    let page = encode(&picture(1), ImageFormat::Png);
+    let large = vec![0; (64 << 20) + 1];
+    let files = [("1.png", &large[..]), ("2.png", &page)];
+    let mut comic = open(rar(&files, (ArchiveVersion::Rar50, true, false))).unwrap();
+    assert!(comic.page(1).is_ok());
+    assert!(matches!(comic.page(0), Err(Error::TooLarge)));
+    assert!(matches!(comic.page_size(0), Err(Error::TooLarge)));
+}
+
+#[test]
+fn never_panics_with_damaged_rar_files() {
+    let mut state = 11_u32;
+    let mut random = move |limit: usize| {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (state >> 8) as usize % limit
+    };
+    let page = encode(&picture(1), ImageFormat::Png);
+    let text = b"<ComicInfo><Title>Mine Mine Mine Mine</Title></ComicInfo>";
+    let files = [
+        ("1.png", &page[..]),
+        ("ComicInfo.xml", text),
+        ("2.png", &page),
+    ];
+    for kind in rar_kinds() {
+        let whole = rar(&files, kind);
+        for _ in 0..150 {
+            let mut bytes = whole.clone();
+            for _ in 0..=random(4) {
+                let position = random(bytes.len());
+                bytes[position] = random(256) as u8;
+            }
+            if random(4) == 0 {
+                bytes.truncate(random(bytes.len()));
+            }
+            if let Ok(mut comic) = open(bytes) {
+                for page in (0..comic.page_count()).rev() {
+                    let _ = comic.page_size(page);
+                    let _ = comic.page(page);
+                }
+            }
+        }
+    }
 }
