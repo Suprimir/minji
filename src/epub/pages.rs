@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use blitz_dom::{BaseDocument, NodeId};
 
-use super::{css, limits::Budget, vertical::Turn};
+use super::{css, limits::Budget, math, vertical::Turn};
 use crate::Rect;
 
 const MAX_RULES: usize = 2000;
@@ -248,8 +248,8 @@ impl Content {
             if !is_body && place.inside.bottom < bottom || &*element.name.local == "table" {
                 content.closes.push(bottom);
             }
-            // The readings go with their letters.
-            if &*element.name.local == "rt" {
+            // The readings go with their letters, and formulas are in one piece.
+            if &*element.name.local == "rt" || math::is_letters(node) {
                 continue;
             }
             if let Some(text) = &element.inline_layout_data {

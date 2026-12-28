@@ -6,7 +6,10 @@
 //! it, with its line breaks and what is not seen. They do not depend on the layout, so
 //! they can be saved.
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use blitz_dom::{
     BaseDocument, Node, NodeData, NodeId, local_name,
@@ -17,6 +20,7 @@ use parley::layout::{Cluster, ClusterSide, Line, PositionedLayoutItem};
 use super::{
     drawing::{self, Letter},
     hyphens::{Added, Hyphen},
+    math,
     pages::places,
     ruby::Reading,
     vertical::Turn,
@@ -57,6 +61,8 @@ struct Part {
     start_16: usize,
     size: usize,
     starts_line: bool,
+    /// Such as the cells of a formula.
+    starts_word: bool,
     keeps_spaces: bool,
     /// The soft hyphens that the document has and the book does not.
     added: Added,
@@ -112,10 +118,10 @@ impl Part {
 }
 
 impl Text {
-    /// `ours` is an element that is not of the book.
+    /// `ours` are the elements that are not of the book.
     pub fn read(
         document: &BaseDocument,
-        ours: NodeId,
+        ours: &HashSet<NodeId>,
         mut hyphens: HashMap<NodeId, Added>,
     ) -> Self {
         let mut text = Self::default();
@@ -125,13 +131,14 @@ impl Text {
         };
         let mut size_16 = 0;
         let mut starts_line = true;
+        let mut starts_word = false;
         let mut preformatted = 0;
         let mut readings = 0;
         let mut open_links = Vec::new();
         let mut steps = vec![Step::Enter(body)];
         while let Some(step) = steps.pop() {
             let (Step::Enter(id) | Step::Leave(id)) = step;
-            let Some(node) = document.get_node(id).filter(|_| id != ours) else {
+            let Some(node) = document.get_node(id).filter(|_| !ours.contains(&id)) else {
                 continue;
             };
             if let NodeData::Text(data) = &node.data {
@@ -144,6 +151,7 @@ impl Text {
                     start_16: size_16,
                     size: content.len(),
                     starts_line: std::mem::take(&mut starts_line),
+                    starts_word: std::mem::take(&mut starts_word),
                     keeps_spaces: preformatted > 0,
                     added,
                     is_reading: readings > 0,
@@ -157,7 +165,13 @@ impl Text {
             };
             let name = &*element.name.local;
             starts_line |= LINES.contains(&name)
-                || name != "rt" && name != "ruby" && node.is_or_contains_block();
+                || name == "mtr"
+                || name != "rt"
+                    && name != "ruby"
+                    && !math::is_name(name)
+                    && !math::is_letters(node)
+                    && node.is_or_contains_block();
+            starts_word |= name == "mtd";
             // In a vector picture each line can be apart without a space between.
             let is_apart = || text.raw.ends_with(char::is_whitespace);
             starts_line |= name == "text"
@@ -224,20 +238,29 @@ impl Text {
     /// Prepares the text as it is read. `lines` says what is hidden.
     pub fn show(&mut self, lines: &Lines) {
         let mut starts_line = false;
+        let mut starts_word = false;
         let mut pieces = Vec::new();
         for (part, block) in self.parts.iter().zip(&lines.of_parts) {
             starts_line |= part.starts_line;
+            starts_word |= part.starts_word;
             if part.is_reading || block.is_none() && lines.drawn(part.range()).is_empty() {
                 continue;
             }
             for (at, c) in self.raw[part.start..part.start + part.size].char_indices() {
-                pieces.push((part.start + at, c, part.keeps_spaces, starts_line));
+                pieces.push((
+                    part.start + at,
+                    c,
+                    part.keeps_spaces,
+                    starts_line,
+                    starts_word,
+                ));
                 if !c.is_whitespace() || part.keeps_spaces {
                     starts_line = false;
+                    starts_word = false;
                 }
             }
         }
-        for (at, c, keeps_spaces, starts_line) in pieces {
+        for (at, c, keeps_spaces, starts_line, starts_word) in pieces {
             // A soft hyphen only says where the word could be cut.
             if c == '\u{ad}' {
                 continue;
@@ -252,6 +275,8 @@ impl Text {
             }
             if starts_line && last.is_some_and(|last| last != '\n') {
                 self.push('\n', at);
+            } else if starts_word && !is_apart {
+                self.push(' ', at);
             }
             self.push(c, at);
         }
@@ -357,6 +382,11 @@ impl Text {
 }
 
 impl Lines {
+    /// The place of an element.
+    pub fn place(&self, node: NodeId) -> Option<Rect> {
+        self.boxes.get(&node).copied()
+    }
+
     /// The elements with text, and where it starts.
     pub fn texts(&self) -> impl Iterator<Item = (NodeId, (f32, f32))> {
         self.blocks

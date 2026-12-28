@@ -5,9 +5,11 @@
 mod chapter;
 mod css;
 mod drawing;
+mod fonts;
 mod hyphens;
 mod initials;
 mod limits;
+mod math;
 mod package;
 mod pages;
 mod path;

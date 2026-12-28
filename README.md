@@ -9,9 +9,9 @@ with PNG, JPEG, WebP and GIF pages. It also draws PDF documents, finds and selec
 their text, and reads their contents and links. Of EPUB books it reads the title,
 author, chapters, contents and cover, and draws each chapter in pages or as one long
 strip, with search, selection, highlights and links. Pages with a fixed design are fitted
-to the space, and words can be cut with hyphens in 24 languages. Japanese
-books can have small readings over their letters and text from top to bottom. It does not
-draw MathML formulas well yet. It does not open CBR files.
+to the space, and words can be cut with hyphens in 24 languages. Japanese books
+can have small readings over their letters and text from top to bottom. MathML formulas
+are drawn too. It does not open CBR files.
 
 A damaged PDF or EPUB can still take too much time or memory. Open files that you do not
 trust in a separate process with limits.

@@ -257,12 +257,25 @@ Each phase is one pull request and ends with results to review.
        strip of such a chapter is its pages, one under another.
      - The readings are part of the text, so the saved places stay the same, but they
        are not copied, and searching for them does not give a place.
-     - A vertical chapter of 45 pages opens in 1.2 seconds. The same text without
-       readings and from left to right takes 0.9: Japanese is slow by itself.
+     - A vertical chapter of 45 pages opens in 45 ms. It took 1.2 seconds before the
+       change in the fonts, below.
      - Emphasis dots are not drawn yet. Vertical text from left to right, as in
        Mongolian, and a vertical box inside of a horizontal chapter are drawn
        horizontal.
-   - **Still to do:** MathML.
+   - **Formulas.** Done, in `src/epub/math.rs`. Blitz writes and measures each letter of
+     a MathML formula, and Minji puts it in its place and draws fractions, roots and tall
+     brackets. The letters stay in the text, so they can be found and highlighted. A
+     formula that is too wide is made smaller, down to half.
+     - Tried with the 10,281 formulas of one book, looking at some of its pages, and
+       with a chapter made for it, next to Chromium. The text and its saved places are
+       the same as before.
+     - Not done: formulas inside of vertical text, letters of other styles (such as
+       double-struck, shown in bold), and cutting a formula in several lines.
+     - A formula with 60,000 letters takes 7 seconds. The slowest chapter of the book
+       takes 1.1.
+   - **Fonts.** In `src/epub/fonts.rs`. When a book said its language, the system was
+     asked for a font for each piece of text. Asking once before, all the chapters of 33
+     public books open in 34 seconds and not in 235, with the same pages.
 7. **Hanni.** Replace its helper, in Hanni and with its own review. Qt also creates
    PDF there, so it does not disappear with this step alone.
 

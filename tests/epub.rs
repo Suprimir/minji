@@ -683,6 +683,23 @@ fn does_not_fill_the_stack() {
             chapter.draw_page(0).unwrap();
             chapter.select((0.0, 0.0), (90.0, 90.0));
         }
+        for (open, close) in [
+            ("<msqrt>", "</msqrt>"),
+            ("<mfenced>", "</mfenced>"),
+            ("<mover>", "<mo>¯</mo></mover>"),
+            ("<mtable><mtr><mtd>", "</mtd></mtr></mtable>"),
+            ("<msup><mo>(</mo><mrow>", "</mrow></msup>"),
+        ] {
+            let times = 57 / open.matches('<').count();
+            let formula = format!("{}<mi>x</mi>{}", open.repeat(times), close.repeat(times));
+            let chapter = format!(
+                "<html xmlns='http://www.w3.org/1999/xhtml'><body><p>
+                <math xmlns='http://www.w3.org/1998/Math/MathML'>{formula}</math></p></body></html>"
+            );
+            let (mut book, layout) = with_chapter(&chapter, &[]);
+            let mut chapter = book.chapter(0, &layout).unwrap();
+            chapter.draw_page(0).unwrap();
+        }
         // Each group has the one before, so what is drawn is deeper than the file.
         let groups = |inside: &str| format!("{}{inside}{}", "<g>".repeat(50), "</g>".repeat(50));
         let mut drawing = format!("<g id='g0'>{}</g>", groups("<text>x</text>"));
@@ -1097,4 +1114,105 @@ fn draws_text_from_top_to_bottom() {
         let (mut book, layout) = with_chapter(&page(style), &[]);
         assert!(!book.chapter(0, &layout).unwrap().is_vertical());
     }
+}
+
+#[test]
+fn writes_formulas() {
+    let page = |formula: &str| {
+        format!(
+            "<html xmlns='http://www.w3.org/1999/xhtml'><head><style>
+            body{{font-size:20px;line-height:1.5}} p{{margin:0}} math{{color:red}}</style></head>
+            <body><p>before <math xmlns='http://www.w3.org/1998/Math/MathML'>{formula}</math>
+            after</p></body></html>"
+        )
+    };
+    let open = |formula: &str| {
+        let (mut book, layout) = with_chapter(&page(formula), &[]);
+        let layout = EpubLayout {
+            width: 400.0,
+            height: 300.0,
+            ..layout
+        };
+        book.chapter(0, &layout).unwrap()
+    };
+    let bounds = |chapter: &EpubChapter, word| {
+        let found = chapter.find(word);
+        assert_eq!(found.len(), 1, "{word}");
+        chapter.bounds(found[0].clone())[0]
+    };
+    let middle = |place: Rect| f32::midpoint(place.top, place.bottom);
+    let reds = |chapter: &mut EpubChapter, area: Rect| {
+        let image = chapter.draw(0.0, 300.0).unwrap();
+        let rows = area.top.max(0.0) as u32..area.bottom as u32;
+        let is_red = |[red, green, _]: [u8; 3]| red > 200 && green < 130;
+        rows.flat_map(|y| (area.left as u32..area.right as u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| is_red(pixel(&image, x, y)))
+            .count()
+    };
+
+    // One over the other, with a line between, and in the line of the text.
+    let mut fraction = open("<mfrac><mi>Q</mi><mrow><mn>7</mn><mo>+</mo><mi>w</mi></mrow></mfrac>");
+    let (up, down) = (bounds(&fraction, "Q"), bounds(&fraction, "7"));
+    assert!(up.bottom < down.bottom - 5.0 && up.left > down.left);
+    let (before, after) = (bounds(&fraction, "before"), bounds(&fraction, "after"));
+    assert_eq!(middle(before), middle(after));
+    assert!(middle(up) < middle(before) && middle(down) > middle(before));
+    assert!(before.right < down.left && bounds(&fraction, "w").right < after.left);
+    let line = Rect {
+        left: down.left,
+        top: middle(before) - 3.0,
+        right: bounds(&fraction, "w").right,
+        bottom: middle(before) + 5.0,
+    };
+    assert!(reds(&mut fraction, line) as f32 > (line.right - line.left) * 0.7);
+    // It is read in order, and what is added is not of the book.
+    let all = 0..fraction.text().len();
+    assert_eq!(fraction.copy(all).trim(), "before Q7+w after");
+    let fenced = open("<mfenced open='['><mi>a</mi><mi>b</mi></mfenced>");
+    assert!(!fenced.text().contains(['[', ')', ',']));
+    assert!(bounds(&fenced, "after").left > bounds(&open("<mi>a</mi><mi>b</mi>"), "after").left);
+
+    // Smaller, higher and lower.
+    let scripts = open("<msubsup><mi>M</mi><mn>4</mn><mn>9</mn></msubsup>");
+    let [base, low, high] = ["M", "4", "9"].map(|word| bounds(&scripts, word));
+    assert!(middle(high) < middle(base) && middle(low) > middle(base));
+    assert!(low.left >= base.right - 1.0 && high.bottom - high.top < base.bottom - base.top);
+
+    // Cells in columns, and brackets as tall as the rows.
+    let cell = |text: &str| format!("<mtd><mn>{text}</mn></mtd>");
+    let rows = ["1", "2222", "3", "4"].map(cell);
+    let rows = format!(
+        "<mo>[</mo><mtable><mtr>{}{}</mtr><mtr>{}{}</mtr></mtable>",
+        rows[0], rows[1], rows[2], rows[3]
+    );
+    let mut table = open(&rows);
+    let [a, b, c, d] = ["1", "2222", "3", "4"].map(|word| bounds(&table, word));
+    assert_eq!((middle(a), middle(c)), (middle(b), middle(d)));
+    assert!(middle(c) > middle(a) + 10.0 && a.right < b.left && a.left == c.left);
+    let bracket = Rect {
+        left: bounds(&table, "before").right,
+        top: a.top,
+        right: a.left,
+        bottom: c.bottom,
+    };
+    assert!(reds(&mut table, bracket) as f32 > (middle(c) - middle(a)) * 1.5);
+
+    // A wide one is made smaller, and comes back when there is space.
+    let long = "<mi>x</mi><mo>+</mo>".repeat(8) + "<mi>Z</mi>";
+    let mut long = open(&long);
+    let wide = bounds(&long, "Z");
+    let layout = long.layout().clone();
+    let narrow = EpubLayout {
+        width: 160.0,
+        ..layout.clone()
+    };
+    long.set_layout(&narrow).unwrap();
+    let small = bounds(&long, "Z");
+    let is_smaller = small.bottom - small.top < wide.bottom - wide.top;
+    assert!(small.right <= 160.5 && is_smaller, "{small:?} {wide:?}");
+    long.set_layout(&layout).unwrap();
+    assert_eq!(bounds(&long, "Z"), wide);
+
+    // Those that make no sense do not matter.
+    open("<mfrac/><msup/><mroot/><mtable/><mfenced/><mmultiscripts/><munderover/><mtr/>");
 }

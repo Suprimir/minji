@@ -26,8 +26,11 @@ use blitz_traits::{
 };
 
 use super::{
+    fonts,
     hyphens::{self, Wishes},
-    initials, limits, package,
+    initials, limits,
+    math::{self, Formulas},
+    package,
     pages::{self, Breaks, Page},
     ruby::{self, Reading},
     text::{Lines, Text},
@@ -238,6 +241,7 @@ pub struct EpubChapter {
     /// [`Turn`] says, but what is public is not.
     is_vertical: bool,
     combined: HashSet<NodeId>,
+    formulas: Formulas,
     /// With the place of each one.
     marks: Vec<(EpubMark, Vec<Rect>)>,
 }
@@ -318,6 +322,7 @@ impl EpubChapter {
             base_url: Some(address.clone()),
             net_provider: Some(requests.clone()),
             viewport: Some(layout.viewport()),
+            font_ctx: Some(fonts::context()),
             ..Default::default()
         };
         // Damaged books are read as browsers do with pages of the web.
@@ -357,6 +362,7 @@ impl EpubChapter {
             readings: Vec::new(),
             is_vertical: false,
             combined: HashSet::new(),
+            formulas: Formulas::default(),
             marks: Vec::new(),
         };
         let (mut files, mut size, mut pixels) = (0, 0, 0);
@@ -379,6 +385,9 @@ impl EpubChapter {
                         chapter.combined = vertical::find_combined(&mut chapter.document, &styles);
                     }
                     chapter.readings = ruby::prepare(&mut chapter.document, chapter.is_vertical);
+                    if !chapter.is_vertical {
+                        chapter.formulas = Formulas::prepare(&mut chapter.document);
+                    }
                     chapter.wishes = Wishes::read(&chapter.document, &styles, language);
                     let by_default = chapter.wants_hyphens();
                     hyphens = hyphens::add(&mut chapter.document, &chapter.wishes, by_default);
@@ -421,7 +430,10 @@ impl EpubChapter {
                 }
             }
         }
-        chapter.text = Text::read(&chapter.document, chapter.style, hyphens);
+        chapter.place_formulas(true);
+        let mut ours = chapter.formulas.added.clone();
+        ours.insert(chapter.style);
+        chapter.text = Text::read(&chapter.document, &ours, hyphens);
         chapter.cut()?;
         chapter.text.show(&chapter.lines);
         Ok(chapter)
@@ -451,7 +463,12 @@ impl EpubChapter {
             // Vertical text inside of the other cannot be read as Blitz draws it.
             "*{writing-mode:horizontal-tb!important}".to_owned()
         };
-        let css = format!("{}\n{own}\n{direction}\n{}", self.initials, ruby::CSS);
+        let css = format!(
+            "{}\n{own}\n{direction}\n{}{}",
+            self.initials,
+            ruby::CSS,
+            math::CSS
+        );
         let viewport = self.viewport();
         self.document.set_viewport(viewport);
         let text = self.document.mutate().last_child_id(self.style);
@@ -460,6 +477,21 @@ impl EpubChapter {
         }
         self.document.upsert_stylesheet_for_node(self.style);
         self.document.resolve_at_time_origin();
+    }
+
+    /// Puts the formulas in their places. `are_new` says that their letters may have
+    /// changed.
+    fn place_formulas(&mut self, are_new: bool) {
+        if self.formulas.is_empty() {
+            return;
+        }
+        if are_new {
+            self.formulas.place(&mut self.document);
+            self.document.resolve_at_time_origin();
+        }
+        if self.formulas.fit(&mut self.document) {
+            self.document.resolve_at_time_origin();
+        }
     }
 
     /// The space before the first line of a page.
@@ -612,6 +644,8 @@ impl EpubChapter {
     pub fn set_layout(&mut self, layout: &EpubLayout) -> Result<(), Error> {
         layout.check()?;
         let had_hyphens = self.wants_hyphens();
+        let has_other_letters =
+            self.layout.style != layout.style || self.layout.scale != layout.scale;
         self.layout = layout.clone();
         guard(|| {
             if self.wants_hyphens() != had_hyphens {
@@ -621,6 +655,7 @@ impl EpubChapter {
                 self.text.set_hyphens(hyphens);
             }
             self.arrange();
+            self.place_formulas(has_other_letters);
             self.cut()
         })
     }
@@ -931,7 +966,7 @@ impl EpubChapter {
         } else {
             (kurbo::Affine::translate((0.0, -f64::from(top))), (0.0, top))
         };
-        let lines = &self.lines;
+        let (lines, formulas) = (&self.lines, &self.formulas);
         let (combined, is_vertical) = (&self.combined, self.is_vertical);
         let mut rgba = guard(|| {
             let document: &mut BaseDocument = &mut self.document;
@@ -973,6 +1008,8 @@ impl EpubChapter {
                         seen: (top, bottom),
                         is_vertical,
                     };
+                    let place = |node| lines.place(node);
+                    formulas.draw(scene, document, place, view, (top, bottom));
                     let texts = lines.texts().filter(|_| is_vertical);
                     let readings = lines
                         .readings
