@@ -579,6 +579,57 @@ fn all_of(chapter: &EpubChapter) -> &str {
 }
 
 #[test]
+fn empty_anchor_at_the_end_stays_on_the_last_line() {
+    let source = format!(
+        "<html><body>{}<p>Last line: café</p><hr/>\
+         <p><span><a id='Page_82'></a></span></p> \n</body></html>",
+        "<p>Some words to fill the page.</p>".repeat(20)
+    );
+    let (mut book, mut layout) = with_chapter(&source, &[]);
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    for width in [200.0, 500.0] {
+        layout.width = width;
+        chapter.set_layout(&layout).unwrap();
+        let last = chapter.find("café")[0].start;
+        let top = chapter.part_top("Page_82").unwrap();
+        assert!(top > 0.0);
+        assert_eq!(top, chapter.text_top(last).unwrap());
+        assert_eq!(chapter.part_top("missing"), None);
+    }
+}
+
+#[test]
+fn end_anchor_follows_the_current_layout() {
+    let source =
+        "<html><head><style>@media (max-width: 300px) { #wide { display:none } }</style></head>
+        <body><p>First</p><p id='wide'>Second</p><a id='end'></a></body></html>";
+    let (mut book, mut layout) = with_chapter(source, &[]);
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    let narrow = chapter.part_top("end").unwrap();
+    layout.width = 500.0;
+    chapter.set_layout(&layout).unwrap();
+    let wide = book.chapter(0, &layout).unwrap().part_top("end").unwrap();
+    assert!(wide > narrow);
+    assert_eq!(chapter.part_top("end"), Some(wide));
+}
+
+#[test]
+fn middle_anchor_skips_text_hidden_after_resizing() {
+    let source =
+        "<html><head><style>@media (min-width: 300px) { #small { display:none } }</style></head>
+        <body><p>First</p><a id='here'></a><p id='small'>Second</p><p>Third</p></body></html>";
+    let (mut book, mut layout) = with_chapter(source, &[]);
+    let mut chapter = book.chapter(0, &layout).unwrap();
+    layout.width = 500.0;
+    chapter.set_layout(&layout).unwrap();
+    let third = chapter.find("Third")[0].start;
+    assert_eq!(
+        chapter.part_top("here"),
+        Some(chapter.text_top(third).unwrap())
+    );
+}
+
+#[test]
 fn comes_back_to_the_same_text() {
     let paragraph = "<p>Some words that need many lines, and then a few more.</p>";
     let chapter = format!(

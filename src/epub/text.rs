@@ -794,8 +794,35 @@ impl Lines {
     /// Where an element with a name starts.
     pub fn name(&self, document: &BaseDocument, text: &Text, name: &str) -> Option<Rect> {
         let (node, at) = text.names.get(name)?;
-        let bounds = self.boxes.get(node).copied();
-        bounds.or_else(|| self.letter(document, text, *at))
+        if let Some(bounds) = self.place(*node) {
+            return Some(bounds);
+        }
+        // A tag always falls between parts. Use the current layout because
+        // resizing can show or hide whole paragraphs after the book opens.
+        let edge = |part: &Part, first: bool| {
+            if part.is_reading {
+                return None;
+            }
+            let mut letters = text.raw[part.range()]
+                .char_indices()
+                .filter(|(_, c)| !c.is_whitespace() && *c != '\u{ad}');
+            let (offset, c) = if first {
+                letters.next()
+            } else {
+                letters.next_back()
+            }?;
+            let start = part.start + offset;
+            self.bounds(document, text, start..start + c.len_utf8())
+                .first()
+                .copied()
+        };
+        let index = text.parts.partition_point(|part| part.start < *at);
+        let (before, after) = text.parts.split_at(index);
+        // An empty marker at the end has no following letter. Keep it on the last line.
+        after
+            .iter()
+            .find_map(|part| edge(part, true))
+            .or_else(|| before.iter().rev().find_map(|part| edge(part, false)))
     }
 }
 
